@@ -1,0 +1,213 @@
+import httpx2
+import pytest
+
+from canvas_mcp import _firefox, _session
+from canvas_mcp.errors import CanvasError, MissingCookie, NotPermitted, StaleSession
+
+
+def session(handler):
+    return _session.Session(httpx2.MockTransport(handler))
+
+
+def json_ok(body, **headers):
+    return httpx2.Response(200, json=body, headers=headers)
+
+
+def test_token_wins_and_goes_out_as_a_bearer_header():
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers)
+        return json_ok({"id": 1})
+
+    assert session(handler).read("/api/v1/users/self") == {"id": 1}
+    assert seen[0]["authorization"] == "Bearer CANARY-token"
+    assert "cookie" not in seen[0]
+
+
+def test_cookie_is_used_when_no_token_is_set(monkeypatch):
+    monkeypatch.delenv("CANVAS_TOKEN")
+    asked = []
+
+    def cookie(name, host):
+        asked.append((name, host))
+        return "CANARY-cookie"
+
+    monkeypatch.setattr(_firefox, "session_cookie", cookie)
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers)
+        return json_ok([])
+
+    session(handler).read("/api/v1/courses")
+    assert asked == [("canvas_session", "canvas.test")]
+    assert seen[0]["cookie"] == "canvas_session=CANARY-cookie"
+    assert "authorization" not in seen[0]
+
+
+def test_missing_host_is_named(monkeypatch):
+    monkeypatch.delenv("CANVAS_HOST")
+    with pytest.raises(CanvasError, match="CANVAS_HOST is not set"):
+        session(lambda request: json_ok({})).read("/api/v1/users/self")
+
+
+def test_constructing_a_session_reads_nothing(monkeypatch):
+    monkeypatch.delenv("CANVAS_HOST")
+    monkeypatch.delenv("CANVAS_TOKEN")
+    _session.Session(httpx2.MockTransport(lambda request: json_ok({})))
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+def test_writes_are_refused_before_they_are_sent(method):
+    sent = []
+    pinned = _session.Pinned(httpx2.MockTransport(sent.append), "canvas.test")
+    client = httpx2.Client(transport=pinned)
+    with pytest.raises(CanvasError, match=f"refused {method}"):
+        client.request(method, "https://canvas.test/api/v1/courses/1")
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "url", ["https://elsewhere.test/api/v1/x", "http://canvas.test/api/v1/x"]
+)
+def test_other_hosts_and_plain_http_never_see_the_credential(url):
+    sent = []
+    canvas = session(lambda request: sent.append(request) or json_ok({}))
+    with pytest.raises(CanvasError, match="refused GET"):
+        canvas.read(url)
+    assert sent == []
+
+
+def test_pagination_follows_link_headers_past_the_first_page():
+    def handler(request):
+        if request.url.params.get("page") == "2":
+            return json_ok([{"id": 3}])
+        assert request.url.params["per_page"] == "100"
+        return json_ok(
+            [{"id": 1}, {"id": 2}],
+            Link='<https://canvas.test/api/v1/courses?page=2&per_page=100>; rel="next"',
+        )
+
+    items = list(session(handler).pages("/api/v1/courses"))
+    assert [item["id"] for item in items] == [1, 2, 3]
+
+
+def test_a_next_link_on_another_host_fails_loudly():
+    def handler(request):
+        return json_ok([], Link='<https://elsewhere.test/api/v1/x>; rel="next"')
+
+    with pytest.raises(CanvasError, match="refused GET"):
+        list(session(handler).pages("/api/v1/courses"))
+
+
+def test_while_prefix_is_stripped():
+    def handler(request):
+        return httpx2.Response(200, text='while(1);{"id": 7}')
+
+    assert session(handler).read("/api/v1/users/self") == {"id": 7}
+
+
+def test_dead_session_is_named_after_one_fresh_resolve(monkeypatch):
+    monkeypatch.delenv("CANVAS_TOKEN")
+    cookies = iter(["CANARY-old", "CANARY-older"])
+    monkeypatch.setattr(_firefox, "session_cookie", lambda name, host: next(cookies))
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers["cookie"])
+        return httpx2.Response(401, json={"status": "unauthenticated"})
+
+    with pytest.raises(StaleSession) as raised:
+        session(handler).read("/api/v1/planner/items")
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert "CANARY" not in str(raised.value)
+
+
+def test_a_fresh_cookie_recovers_without_an_error(monkeypatch):
+    monkeypatch.delenv("CANVAS_TOKEN")
+    cookies = iter(["CANARY-old", "CANARY-new"])
+    monkeypatch.setattr(_firefox, "session_cookie", lambda name, host: next(cookies))
+
+    def handler(request):
+        if "old" in request.headers["cookie"]:
+            return httpx2.Response(401, json={"status": "unauthenticated"})
+        return json_ok([{"id": 1}])
+
+    assert session(handler).read("/api/v1/courses") == [{"id": 1}]
+
+
+def test_redirect_to_login_is_a_dead_session():
+    def handler(request):
+        return httpx2.Response(302, headers={"Location": "https://canvas.test/login"})
+
+    with pytest.raises(StaleSession):
+        session(handler).read("/api/v1/courses")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_denied_resource_is_not_a_dead_session(status):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx2.Response(status, json={"status": "unauthorized"})
+
+    with pytest.raises(NotPermitted, match="/api/v1/courses/9/files"):
+        session(handler).read("/api/v1/courses/9/files")
+    assert len(calls) == 1
+
+
+def test_missing_cookie_propagates(monkeypatch):
+    monkeypatch.delenv("CANVAS_TOKEN")
+
+    def no_cookie(name, host):
+        raise MissingCookie("no canvas_session cookie")
+
+    monkeypatch.setattr(_firefox, "session_cookie", no_cookie)
+    with pytest.raises(MissingCookie):
+        session(lambda request: json_ok({})).read("/api/v1/users/self")
+
+
+def test_not_found_and_server_errors_name_the_path_only():
+    def handler(request):
+        return httpx2.Response(404 if "missing" in request.url.path else 500)
+
+    canvas = session(handler)
+    with pytest.raises(CanvasError, match="Canvas has no /api/v1/missing$"):
+        canvas.read("/api/v1/missing", {"secret": "CANARY-param"})
+    with pytest.raises(CanvasError, match="HTTP 500 for /api/v1/broken$"):
+        canvas.read("/api/v1/broken")
+
+
+def test_secret_urls_go_out_bare_and_stay_out_of_errors(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if "gone" in request.url.path:
+            return httpx2.Response(404)
+        if request.url.host == "canvas.test":
+            return httpx2.Response(
+                302, headers={"Location": "https://files.test/blob?token=CANARY-b"}
+            )
+        return httpx2.Response(200, content=b"lecture bytes")
+
+    canvas = session(handler)
+    target = tmp_path / "lecture.pdf"
+    url = "https://canvas.test/files/5/download?verifier=CANARY-verifier"
+    assert canvas.download(url, target, "file 5") == 13
+    assert target.read_bytes() == b"lecture bytes"
+    assert canvas.text("https://feeds.test/CANARY-feed.ics", "calendar feed")
+    assert all("authorization" not in r.headers for r in seen)
+    assert all("cookie" not in r.headers for r in seen)
+
+    for call in (
+        lambda: canvas.text("https://feeds.test/gone/CANARY.ics", "calendar feed"),
+        lambda: canvas.download("https://files.test/gone/CANARY", target, "file 5"),
+        lambda: canvas.text("http://feeds.test/CANARY.ics", "calendar feed"),
+    ):
+        with pytest.raises(CanvasError) as raised:
+            call()
+        assert "CANARY" not in str(raised.value)
+        assert raised.value.__context__ is None or raised.value.__suppress_context__

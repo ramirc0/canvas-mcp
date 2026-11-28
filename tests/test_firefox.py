@@ -85,13 +85,13 @@ def test_cookie_is_matched_by_exact_host(tmp_path):
     store = {
         "cookies": [
             cookie("files.canvas.test", "OTHER-HOST"),
-            cookie("canvas.test", "CANARY-ours"),
-            cookie("canvas.test", "CANARY-csrf", name="_csrf_token"),
+            cookie("canvas.test", "SECRET-ours"),
+            cookie("canvas.test", "SECRET-csrf", name="_csrf_token"),
             cookie("canvas.test", "PARTITIONED", partition="(https,elsewhere.test)"),
         ]
     }
     profile(tmp_path, "abc.default", store)
-    assert read([tmp_path]) == "CANARY-ours"
+    assert read([tmp_path]) == "SECRET-ours"
 
 
 def test_window_cookies_are_merged(tmp_path):
@@ -107,11 +107,11 @@ def test_same_cookie_in_both_arrays_counts_once(tmp_path):
 
 
 def test_two_different_cookies_for_the_host_is_an_error(tmp_path):
-    profile(tmp_path, "one", {"cookies": [cookie("canvas.test", "CANARY-a")]})
-    profile(tmp_path, "two", {"cookies": [cookie("canvas.test", "CANARY-b")]})
+    profile(tmp_path, "one", {"cookies": [cookie("canvas.test", "SECRET-a")]})
+    profile(tmp_path, "two", {"cookies": [cookie("canvas.test", "SECRET-b")]})
     with pytest.raises(MissingCookie, match="2 different") as raised:
         read([tmp_path])
-    assert "CANARY" not in str(raised.value)
+    assert "SECRET" not in str(raised.value)
 
 
 def test_missing_cookie_names_profiles_and_preconditions(tmp_path):

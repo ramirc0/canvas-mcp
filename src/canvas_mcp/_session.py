@@ -1,0 +1,167 @@
+"""Authenticated, GET-only reads from one Canvas host."""
+
+import json
+import logging
+import os
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx2
+
+from canvas_mcp import _firefox
+from canvas_mcp.errors import CanvasError, NotPermitted, StaleSession
+
+# httpx2 logs every request URL at INFO. File and feed URLs are bearer secrets.
+logging.getLogger("httpx2").setLevel(logging.WARNING)
+
+
+def canvas_host() -> str:
+    host = os.environ.get("CANVAS_HOST")
+    if not host:
+        raise CanvasError(
+            "CANVAS_HOST is not set. Set it to the Canvas host name, "
+            "such as school.instructure.com."
+        )
+    return host
+
+
+def credential_headers(host: str) -> dict[str, str]:
+    token = os.environ.get("CANVAS_TOKEN")
+    if token:
+        return {"Authorization": f"Bearer {token}"}
+    return {
+        "Cookie": f"canvas_session={_firefox.session_cookie('canvas_session', host)}"
+    }
+
+
+class Pinned(httpx2.BaseTransport):
+    """Refuse every request that is not a GET over https to one host."""
+
+    def __init__(self, inner: httpx2.BaseTransport, host: str):
+        self.inner = inner
+        self.host = host
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        url = request.url
+        if (request.method, url.scheme, url.host) != ("GET", "https", self.host):
+            raise CanvasError(
+                f"refused {request.method} {url.scheme}://{url.host}. "
+                f"Only GET https://{self.host} carries the credential."
+            )
+        return self.inner.handle_request(request)
+
+
+def refuse_plain_http(request: httpx2.Request) -> None:
+    if request.url.scheme != "https":
+        raise CanvasError("refused a download that is not https")
+
+
+def is_dead_session(response: httpx2.Response) -> bool:
+    if response.is_redirect:
+        return "/login" in response.headers.get("location", "")
+    return response.status_code == 401 and denial(response) != "unauthorized"
+
+
+def denial(response: httpx2.Response) -> str | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("status") if isinstance(body, dict) else None
+
+
+class Session:
+    """Lazy connection to Canvas. Nothing is read until the first request."""
+
+    def __init__(self, transport: httpx2.BaseTransport | None = None):
+        self._transport = transport or httpx2.HTTPTransport()
+        self._client: httpx2.Client | None = None
+        self._lock = threading.Lock()
+        self._bare = httpx2.Client(
+            transport=self._transport,
+            follow_redirects=True,
+            timeout=60,
+            event_hooks={"request": [refuse_plain_http]},
+        )
+
+    def _connect(self) -> httpx2.Client:
+        host = canvas_host()
+        return httpx2.Client(
+            base_url=f"https://{host}",
+            headers=credential_headers(host),
+            transport=Pinned(self._transport, host),
+            timeout=30,
+        )
+
+    def _response(self, url: str, params: dict | None) -> httpx2.Response:
+        path = httpx2.URL(url).path
+        with self._lock:
+            for _ in range(2):
+                if self._client is None:
+                    self._client = self._connect()
+                try:
+                    response = self._client.get(url, params=params)
+                except httpx2.HTTPError as error:
+                    reason = type(error).__name__
+                    raise CanvasError(f"could not reach Canvas: {reason}") from None
+                if not is_dead_session(response):
+                    break
+                self._client.close()
+                self._client = None
+            else:
+                raise StaleSession(
+                    "Canvas rejected the credential. Log into Canvas in Firefox "
+                    "again, or replace CANVAS_TOKEN if it is set."
+                )
+        if denial(response) == "unauthorized":
+            raise NotPermitted(f"Canvas denies this student access to {path}")
+        if response.status_code == 404:
+            raise CanvasError(f"Canvas has no {path}")
+        if response.status_code != 200:
+            raise CanvasError(f"Canvas answered HTTP {response.status_code} for {path}")
+        return response
+
+    def page(self, url: str, params: dict | None = None) -> tuple[Any, str | None]:
+        """Return one response body and the URL of the next page, if any."""
+        response = self._response(url, params)
+        body = json.loads(response.text.removeprefix("while(1);"))
+        return body, response.links.get("next", {}).get("url")
+
+    def read(self, path: str, params: dict | None = None) -> Any:
+        """Return the JSON body of one GET."""
+        return self.page(path, params)[0]
+
+    def pages(self, path: str, params: dict | None = None) -> Iterator[Any]:
+        """Yield every item of a paginated list, following `Link` headers."""
+        body, following = self.page(path, {"per_page": 100, **(params or {})})
+        yield from body
+        while following:
+            body, following = self.page(following)
+            yield from body
+
+    def text(self, url: str, what: str) -> str:
+        """Return the body at a secret URL, sent without the credential."""
+        try:
+            response = self._bare.get(url)
+        except httpx2.HTTPError as error:
+            reason = type(error).__name__
+            raise CanvasError(f"could not fetch the {what}: {reason}") from None
+        if response.status_code != 200:
+            raise CanvasError(f"the {what} answered HTTP {response.status_code}")
+        return response.text
+
+    def download(self, url: str, target: Path, what: str) -> int:
+        """Stream a secret URL to `target` and return the byte count."""
+        try:
+            with self._bare.stream("GET", url) as response:
+                if response.status_code != 200:
+                    raise CanvasError(
+                        f"{what} answered HTTP {response.status_code} on download"
+                    )
+                with target.open("wb") as out:
+                    return sum(out.write(chunk) for chunk in response.iter_bytes())
+        except httpx2.HTTPError as error:
+            reason = type(error).__name__
+            raise CanvasError(f"could not download {what}: {reason}") from None
