@@ -445,8 +445,8 @@ class Canvas:
         Returns
         -------
         list of Announcement
-            Long announcements are cut at 2,000 characters. `remaining` says
-            how much is left, and `discussion` returns the full text.
+            Long announcements are cut. `remaining` says how many characters
+            are left, and `discussion` returns the full text.
 
         Examples
         --------
@@ -465,9 +465,10 @@ class Canvas:
                 "end_date": datetime.now().astimezone().isoformat(),
             },
         )
+        rows = list(rows)
         found = []
         for row in rows:
-            text, remaining = excerpt(prose(row.get("message")), 0, POST_LIMIT)
+            text, remaining = excerpt(prose(row.get("message")), 0, _share(len(rows)))
             found.append(
                 Announcement(
                     course_id=int(row["context_code"].removeprefix("course_")),
@@ -555,8 +556,8 @@ class Canvas:
         Returns
         -------
         Discussion
-            `omitted` counts the posts left out. Each post is cut at 2,000
-            characters and reports what `remaining`.
+            `omitted` counts the posts left out. A long post is cut and
+            reports how many characters are `remaining`.
 
         Examples
         --------
@@ -571,32 +572,35 @@ class Canvas:
             person["id"]: person.get("display_name")
             for person in view.get("participants") or []
         }
-        entries = []
+        posts = []
 
-        def walk(posts: list[dict], depth: int) -> None:
-            for post in posts:
-                text, remaining = excerpt(prose(post.get("message")), 0, POST_LIMIT)
-                entries.append(
-                    Entry(
-                        author=names.get(post.get("user_id")),
-                        posted=local_time(post.get("created_at")),
-                        depth=depth,
-                        text="[deleted]" if post.get("deleted") else text,
-                        remaining=remaining,
-                    )
-                )
+        def walk(replies: list[dict], depth: int) -> None:
+            for post in replies:
+                posts.append((depth, post))
                 walk(post.get("replies") or [], depth + 1)
 
         walk(view.get("view") or [], 0)
-        text, remaining = excerpt(prose(found.get("message")), 0, BODY_LIMIT)
+        entries = []
+        for depth, post in posts[:limit]:
+            text, left = excerpt(prose(post.get("message")), 0, _share(limit))
+            entries.append(
+                Entry(
+                    author=names.get(post.get("user_id")),
+                    posted=local_time(post.get("created_at")),
+                    depth=depth,
+                    text="[deleted]" if post.get("deleted") else text,
+                    remaining=left,
+                )
+            )
+        text, remaining = excerpt(prose(found.get("message")), 0, BODY_LIMIT // 2)
         return Discussion(
             title=found.get("title", ""),
             author=found.get("user_name"),
             posted=local_time(found.get("posted_at")),
             text=text,
             remaining=remaining,
-            entries=entries[:limit],
-            omitted=max(len(entries) - limit, 0),
+            entries=entries,
+            omitted=max(len(posts) - limit, 0),
         )
 
     def raw(self, path: str) -> RawPage:
@@ -656,6 +660,11 @@ class Canvas:
 
     def _absolute(self, url: str | None) -> str | None:
         return f"https://{canvas_host()}{url}" if url and url.startswith("/") else url
+
+
+def _share(posts: int) -> int:
+    """Return the characters each of `posts` texts may use of one result."""
+    return max(min(POST_LIMIT, BODY_LIMIT // 2 // max(posts, 1)), 20)
 
 
 def _assignment_row(found: dict) -> AssignmentRow:

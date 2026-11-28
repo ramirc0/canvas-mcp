@@ -1,7 +1,10 @@
 from datetime import date
 
+import httpx2
+import pydantic
 import pytest
 
+from canvas_mcp._session import Session
 from canvas_mcp.canvas import Canvas, operations
 from canvas_mcp.errors import CanvasError
 
@@ -115,7 +118,7 @@ def test_long_text_is_cut_with_a_count_and_can_be_continued(canvas):
     essay = canvas.assignment(101, 7, offset=9)
     assert essay.description.startswith("two page draft")
     welcome = canvas.announcements(since=date(2026, 11, 1))[1]
-    assert len(welcome.text) == 2000 and welcome.remaining > 0
+    assert len(welcome.text) == 2000 and welcome.remaining == 2999
     assert welcome.course_id == 102
 
 
@@ -133,3 +136,41 @@ def test_discussion_flattens_replies_and_counts_what_it_omits(canvas):
     ]
     assert topic.text == "Which day suits you?"
     assert canvas.discussion(101, 41, limit=2).omitted == 1
+
+
+def test_results_stay_within_one_tool_response_on_an_oversized_course():
+    wall = "<p>" + "word " * 12_000 + "</p>"
+    post = {"user_id": 1, "message": wall}
+    bodies = {
+        "/api/v1/courses": [{"id": 9, "course_code": "BIG", "name": "Big"}],
+        "/api/v1/courses/9": {"name": "Big", "syllabus_body": wall},
+        "/api/v1/courses/9/pages/long": {"title": "Long", "body": wall},
+        "/api/v1/courses/9/assignments/1": {"id": 1, "description": wall},
+        "/api/v1/courses/9/assignments/1/submissions/self": {},
+        "/api/v1/courses/9/discussion_topics/1": {"title": "Busy", "message": wall},
+        "/api/v1/courses/9/discussion_topics/1/view": {"view": [post] * 400},
+        "/api/v1/announcements": [
+            {"id": n, "context_code": "course_9", "message": wall} for n in range(100)
+        ],
+    }
+    big = Canvas(
+        Session(
+            httpx2.MockTransport(
+                lambda request: httpx2.Response(200, json=bodies[request.url.path])
+            )
+        )
+    )
+    results = {
+        "syllabus": big.syllabus(9),
+        "page": big.page(9, "long"),
+        "assignment": big.assignment(9, 1),
+        "discussion": big.discussion(9, 1),
+        "discussion, 200 posts": big.discussion(9, 1, limit=200),
+        "announcements": big.announcements(since=date(2026, 1, 1)),
+    }
+    for name, result in results.items():
+        size = len(pydantic.TypeAdapter(type(result)).dump_json(result))
+        assert size < 40_000, name
+    assert results["page"].remaining == 39_999
+    assert results["discussion"].omitted == 350
+    assert all(entry.remaining for entry in results["discussion"].entries)
