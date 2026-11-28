@@ -1,16 +1,19 @@
 """Read-only questions a student asks of Canvas."""
 
+import os
+import re
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import httpx2
 
-from canvas_mcp import _mirror
+from canvas_mcp import _feed, _mirror
 from canvas_mcp._session import Session, canvas_host
 from canvas_mcp._timestamps import local_time
 from canvas_mcp.errors import CanvasError, StaleSession
 from canvas_mcp.records import (
+    CalendarEvent,
     Course,
     DueItem,
     MirroredFile,
@@ -132,6 +135,61 @@ class Canvas:
                 url=self._absolute(item.get("html_url")),
             )
         return sorted(found.values(), key=lambda item: item.due)
+
+    def calendar(
+        self, since: date | None = None, until: date | None = None
+    ) -> list[CalendarEvent]:
+        """List calendar entries from the student's Canvas calendar feed.
+
+        The feed needs no browser session, so this works when `due` reports a
+        stale session. It cannot say what is submitted. Prefer `due` for
+        deadlines. Needs `CANVAS_ICS_URL` in the environment.
+
+        Parameters
+        ----------
+        since
+            First local day to include. Defaults to today.
+        until
+            Last local day to include. Defaults to 14 days after `since`.
+
+        Returns
+        -------
+        list of CalendarEvent
+
+        Examples
+        --------
+        >>> from datetime import date
+        >>> events = canvas.calendar(since=date(2026, 12, 1), until=date(2026, 12, 31))
+        >>> [(event.title, event.course) for event in events]
+        [('Reading day', None), ('Essay draft', 'BIO 500'), ('Lab, part 2', None)]
+        """
+        url = os.environ.get("CANVAS_ICS_URL")
+        if not url:
+            raise CanvasError(
+                "CANVAS_ICS_URL is not set. Copy it from Canvas under "
+                "Calendar, Calendar Feed."
+            )
+        since = since or date.today()
+        until = until or since + timedelta(days=14)
+        found = []
+        for event in _feed.events(self._session.text(url, "calendar feed")):
+            start = event["DTSTART"]
+            if not since <= _day(start) <= until:
+                continue
+            title, course = re.fullmatch(
+                r"(.*?)(?: \[([^\]]*)\])?", event.get("SUMMARY", ""), re.DOTALL
+            ).groups()
+            found.append(
+                CalendarEvent(
+                    start=start,
+                    end=event.get("DTEND"),
+                    title=title,
+                    course=course,
+                    location=event.get("LOCATION") or None,
+                    url=event.get("URL"),
+                )
+            )
+        return sorted(found, key=lambda event: (_day(event.start), str(event.start)))
 
     def modules(self, course: int) -> list[Module]:
         """List a course's modules and the items inside each, in order.
@@ -334,6 +392,10 @@ class Canvas:
 
     def _absolute(self, url: str | None) -> str | None:
         return f"https://{canvas_host()}{url}" if url and url.startswith("/") else url
+
+
+def _day(moment: datetime | date) -> date:
+    return moment.date() if isinstance(moment, datetime) else moment
 
 
 def operations(canvas: Canvas) -> list[Callable]:

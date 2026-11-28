@@ -96,6 +96,21 @@ MODULES = [
 ]
 
 
+FEED = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+    "BEGIN:VEVENT\r\nDTSTART:20261204T045900Z\r\nDTEND:20261204T045900Z\r\n"
+    "SUMMARY:Essay draft [BIO 500]\r\n"
+    "URL:https://canvas.test/calendar?include_contexts=course_101\r\n"
+    " &month=12\r\nEND:VEVENT\r\n"
+    "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261201\r\nSUMMARY:Reading day\r\n"
+    "END:VEVENT\r\n"
+    "BEGIN:VEVENT\r\nDTSTART:20261210T190000Z\r\nDTEND:20261210T200000Z\r\n"
+    "SUMMARY:Lab\\, part 2\r\nLOCATION:Room 4\\; east wing\r\nEND:VEVENT\r\n"
+    "BEGIN:VEVENT\r\nDTSTART:20270115T190000Z\r\nSUMMARY:Next term\r\nEND:VEVENT\r\n"
+    "END:VCALENDAR\r\n"
+)
+
+
 def stored_file(id, name, course=101, **extra):
     return {
         "id": id,
@@ -149,6 +164,9 @@ ROUTES = {
 
 def synthetic_canvas(request: httpx2.Request) -> httpx2.Response:
     """Serve an invented Canvas. No value here comes from a real account."""
+    if request.url.host == "feeds.test":
+        assert "authorization" not in request.headers
+        return httpx2.Response(200, text=FEED)
     if request.url.host == "files.test":
         assert "cookie" not in request.headers
         assert "authorization" not in request.headers

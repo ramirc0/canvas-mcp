@@ -1,7 +1,7 @@
 """The records that Canvas operations return."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 
@@ -49,6 +49,28 @@ class DueItem:
     graded: bool | None
     missing: bool | None
     late: bool | None
+    url: str | None
+
+
+@dataclass(frozen=True)
+class CalendarEvent:
+    """One entry of the calendar feed.
+
+    `start` is a local datetime for a timed event and a plain date for an
+    all-day one. The feed says nothing about submissions.
+
+    Examples
+    --------
+    >>> from datetime import date
+    >>> canvas.calendar(since=date(2026, 12, 1), until=date(2026, 12, 2))
+    [CalendarEvent(start=datetime.date(2026, 12, 1), end=None, title='Reading day', course=None, location=None, url=None)]
+    """  # noqa: E501
+
+    start: datetime | date
+    end: datetime | date | None
+    title: str
+    course: str | None
+    location: str | None
     url: str | None
 
 
