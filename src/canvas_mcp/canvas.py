@@ -1,13 +1,15 @@
 """Read-only questions a student asks of Canvas."""
 
 from collections.abc import Callable
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import httpx2
 
 from canvas_mcp._session import Session, canvas_host
+from canvas_mcp._timestamps import local_time
 from canvas_mcp.errors import CanvasError
-from canvas_mcp.records import Course, RawPage
+from canvas_mcp.records import Course, DueItem, Module, ModuleItem, RawPage
 
 REFUSED_QUERY_KEYS = {"as_user_id", "access_token"}
 
@@ -65,6 +67,114 @@ class Canvas:
             )
         return list(found.values())
 
+    def due(
+        self, since: date | None = None, until: date | None = None
+    ) -> list[DueItem]:
+        """List what is due across every course, with what is still owed.
+
+        Covers assignments, quizzes, discussions, calendar events and planner
+        notes, sorted by date. An item is still owed when `submitted` is
+        False. Pass an earlier `since` to find overdue work, flagged `missing`.
+
+        Parameters
+        ----------
+        since
+            First local day to include. Defaults to today.
+        until
+            Last local day to include. Defaults to 14 days after `since`.
+
+        Returns
+        -------
+        list of DueItem
+
+        Examples
+        --------
+        >>> from datetime import date
+        >>> items = canvas.due(since=date(2026, 11, 1), until=date(2026, 12, 31))
+        >>> [(item.title, item.missing) for item in items if item.submitted is False]
+        [('Problem set', True), ('Essay draft', False)]
+        """
+        since = since or date.today()
+        until = until or since + timedelta(days=14)
+        window = {
+            "start_date": datetime.combine(since, time.min).astimezone().isoformat(),
+            "end_date": datetime.combine(until, time.max).astimezone().isoformat(),
+        }
+        found = {}
+        for item in self._session.pages("/api/v1/planner/items", window):
+            due = local_time(item.get("plannable_date"))
+            if due is None or not since <= due.date() <= until:
+                continue
+            plannable = item.get("plannable") or {}
+            flags = item.get("submissions") or {}
+            found[item["plannable_type"], item["plannable_id"]] = DueItem(
+                course_id=item.get("course_id"),
+                course=item.get("context_name"),
+                kind=item["plannable_type"],
+                id=item["plannable_id"],
+                title=plannable.get("title") or plannable.get("name") or "",
+                due=due,
+                points=plannable.get("points_possible"),
+                submitted=flags.get("submitted"),
+                graded=flags.get("graded"),
+                missing=flags.get("missing"),
+                late=flags.get("late"),
+                url=self._absolute(item.get("html_url")),
+            )
+        return sorted(found.values(), key=lambda item: item.due)
+
+    def modules(self, course: int) -> list[Module]:
+        """List a course's modules and the items inside each, in order.
+
+        This is the course outline: files, pages, assignments and links.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+
+        Returns
+        -------
+        list of Module
+
+        Examples
+        --------
+        >>> [item.kind for item in canvas.modules(101)[1].items]
+        ['Page', 'Assignment', 'File']
+        """
+        base = f"/api/v1/courses/{course}/modules"
+        modules = []
+        for module in self._session.pages(base, {"include[]": "items"}):
+            items = module.get("items")
+            if items is None:
+                items = self._session.pages(f"{base}/{module['id']}/items")
+            modules.append(
+                Module(
+                    id=module["id"],
+                    position=module.get("position", 0),
+                    name=module.get("name", ""),
+                    state=module.get("state"),
+                    items=[
+                        ModuleItem(
+                            kind=item["type"],
+                            title=item.get("title", ""),
+                            content_id=item.get("content_id"),
+                            page=item.get("page_url"),
+                            indent=item.get("indent", 0),
+                            url=item.get("external_url") or item.get("html_url"),
+                            requirement=(item.get("completion_requirement") or {}).get(
+                                "type"
+                            ),
+                            completed=(item.get("completion_requirement") or {}).get(
+                                "completed"
+                            ),
+                        )
+                        for item in items
+                    ],
+                )
+            )
+        return modules
+
     def raw(self, path: str) -> RawPage:
         """GET any Canvas API path and return one page of its raw JSON.
 
@@ -108,6 +218,9 @@ class Canvas:
             raise CanvasError("Canvas pointed the next page at another host")
         return RawPage(data, following.raw_path.decode())
 
+    def _absolute(self, url: str | None) -> str | None:
+        return f"https://{canvas_host()}{url}" if url and url.startswith("/") else url
+
 
 def operations(canvas: Canvas) -> list[Callable]:
     """List every operation of `canvas` as a bound method, in definition order.
@@ -117,7 +230,7 @@ def operations(canvas: Canvas) -> list[Callable]:
     Examples
     --------
     >>> [operation.__name__ for operation in operations(canvas)][:2]
-    ['courses', 'raw']
+    ['courses', 'due']
     """
     return [
         getattr(canvas, name)
