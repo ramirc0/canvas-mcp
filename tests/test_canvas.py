@@ -91,3 +91,45 @@ def test_modules_fetch_items_that_canvas_left_out(canvas):
 
 def test_a_course_with_nothing_in_it_is_not_an_error(canvas):
     assert canvas.modules(104) == []
+
+
+def test_assignments_carry_the_students_own_result(canvas):
+    problem_set, essay = canvas.assignments(101)
+    assert (problem_set.state, problem_set.missing) == ("unsubmitted", True)
+    assert (essay.score, essay.grade, essay.state) == (17.5, "17.5", "graded")
+    assert essay.due.isoformat() == "2026-12-03T23:59:00-05:00"
+
+
+def test_a_course_without_assignments_is_an_empty_list(canvas):
+    assert canvas.assignments(104) == []
+
+
+def test_assignment_joins_rubric_ratings_and_feedback(canvas):
+    essay = canvas.assignment(101, 7)
+    assert essay.rubric[0].awarded == 8.0
+    assert essay.feedback[0].posted.isoformat() == "2026-12-05T10:00:00-05:00"
+    assert "<" not in essay.description
+
+
+def test_long_text_is_cut_with_a_count_and_can_be_continued(canvas):
+    essay = canvas.assignment(101, 7, offset=9)
+    assert essay.description.startswith("two page draft")
+    welcome = canvas.announcements(since=date(2026, 11, 1))[1]
+    assert len(welcome.text) == 2000 and welcome.remaining > 0
+    assert welcome.course_id == 102
+
+
+def test_syllabus_keeps_schedule_rows_readable(canvas):
+    assert "Dec 3 | Exam review" in canvas.syllabus(101).text
+    assert canvas.syllabus(102).text == ""
+
+
+def test_discussion_flattens_replies_and_counts_what_it_omits(canvas):
+    topic = canvas.discussion(101, 41)
+    assert [(e.depth, e.text) for e in topic.entries] == [
+        (0, "I prefer Thursday."),
+        (1, "Thursday works."),
+        (0, "[deleted]"),
+    ]
+    assert topic.text == "Which day suits you?"
+    assert canvas.discussion(101, 41, limit=2).omitted == 1

@@ -117,6 +117,168 @@ class Module:
 
 
 @dataclass(frozen=True)
+class AssignmentRow:
+    """One assignment with the student's own result on it.
+
+    `state` is the submission state: `unsubmitted`, `submitted`, `graded` or
+    `pending_review`.
+
+    Examples
+    --------
+    >>> canvas.assignments(101)[0]
+    AssignmentRow(id=8, name='Problem set', due=datetime.datetime(2026, 11, 19, 23, 59, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400), 'EST')), points=10.0, state='unsubmitted', score=None, grade=None, late=False, missing=True)
+    """  # noqa: E501
+
+    id: int
+    name: str
+    due: datetime | None
+    points: float | None
+    state: str | None
+    score: float | None
+    grade: str | None
+    late: bool | None
+    missing: bool | None
+
+
+@dataclass(frozen=True)
+class RubricRow:
+    """One rubric criterion, with the grader's rating once it is assessed.
+
+    Examples
+    --------
+    >>> row = canvas.assignment(101, 7).rubric[0]
+    >>> row.criterion, row.points, row.awarded, row.comment
+    ('Clarity', 10.0, 8.0, 'Tighten the aims.')
+    """
+
+    criterion: str
+    points: float | None
+    awarded: float | None
+    comment: str | None
+
+
+@dataclass(frozen=True)
+class Comment:
+    """One comment left on the student's submission.
+
+    Examples
+    --------
+    >>> canvas.assignment(101, 7).feedback[0].author
+    'Pat Professor'
+    """
+
+    author: str | None
+    posted: datetime | None
+    text: str
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """One assignment in full: instructions, rubric and feedback.
+
+    `remaining` counts the characters of `description` not yet returned.
+    Pass that offset back to read on.
+
+    Examples
+    --------
+    >>> essay = canvas.assignment(101, 7)
+    >>> essay.summary.name, essay.submission_types, essay.remaining
+    ('Essay draft', ['online_upload'], 0)
+    """
+
+    summary: AssignmentRow
+    submission_types: list[str]
+    url: str | None
+    description: str
+    remaining: int
+    rubric: list[RubricRow]
+    feedback: list[Comment]
+
+
+@dataclass(frozen=True)
+class Announcement:
+    """One course announcement.
+
+    `id` is a discussion topic id. Pass it to `Canvas.discussion` for the
+    full text and replies when `remaining` is not zero.
+
+    Examples
+    --------
+    >>> from datetime import date
+    >>> news = canvas.announcements(since=date(2026, 11, 1))[0]
+    >>> news.course_id, news.title, news.text
+    (101, 'Room change', 'We meet in Room 4 (https://canvas.test/courses/101/files/501) from now on.')
+    """  # noqa: E501
+
+    course_id: int
+    id: int
+    title: str
+    posted: datetime | None
+    author: str | None
+    text: str
+    remaining: int
+
+
+@dataclass(frozen=True)
+class Prose:
+    """A syllabus or a page as plain text.
+
+    `remaining` counts the characters not yet returned. Pass the number of
+    characters already read as `offset` to read on.
+
+    Examples
+    --------
+    >>> canvas.page(101, "reading-guide")
+    Prose(title='Reading guide', updated=datetime.datetime(2026, 11, 2, 10, 0, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400), 'EST')), text='Read chapters 1 to 3.', remaining=0)
+    """  # noqa: E501
+
+    title: str
+    updated: datetime | None
+    text: str
+    remaining: int
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One post in a discussion. `depth` is 0 for a top-level post.
+
+    Examples
+    --------
+    >>> reply = canvas.discussion(101, 41).entries[1]
+    >>> reply.author, reply.depth, reply.text
+    ('Sam Student', 1, 'Thursday works.')
+    """
+
+    author: str | None
+    posted: datetime | None
+    depth: int
+    text: str
+    remaining: int
+
+
+@dataclass(frozen=True)
+class Discussion:
+    """A discussion topic or announcement with its posts in reading order.
+
+    `omitted` counts the posts beyond `limit` that were left out.
+
+    Examples
+    --------
+    >>> topic = canvas.discussion(101, 41, limit=1)
+    >>> topic.title, len(topic.entries), topic.omitted
+    ('Pick a journal club day', 1, 2)
+    """
+
+    title: str
+    author: str | None
+    posted: datetime | None
+    text: str
+    remaining: int
+    entries: list[Entry]
+    omitted: int
+
+
+@dataclass(frozen=True)
 class MirroredFile:
     """One course file on the local disk.
 

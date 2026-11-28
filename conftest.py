@@ -141,8 +141,124 @@ HOSTILE_MODULES = [
 
 DENIED = {"/api/v1/courses/102/files/506"}
 
+
+def assignment(id, name, due, points, **submission):
+    return {
+        "id": id,
+        "name": name,
+        "due_at": due,
+        "points_possible": points,
+        "submission_types": ["online_upload"],
+        "html_url": f"https://canvas.test/courses/101/assignments/{id}",
+        "submission": {"late": False, "missing": False, **submission},
+    }
+
+
+ESSAY = assignment(
+    7,
+    "Essay draft",
+    "2026-12-04T04:59:00Z",
+    20.0,
+    workflow_state="graded",
+    score=17.5,
+    grade="17.5",
+) | {
+    "description": (
+        "<p>Submit a two page draft. Use "
+        '<a href="https://canvas.test/courses/101/files/503">the template</a>.</p>'
+    ),
+    "rubric": [{"id": "_1", "description": "Clarity", "points": 10.0}],
+}
+
+ASSIGNMENTS = [
+    assignment(
+        8,
+        "Problem set",
+        "2026-11-20T04:59:00Z",
+        10.0,
+        workflow_state="unsubmitted",
+        missing=True,
+    ),
+    ESSAY,
+]
+
+ESSAY_SUBMISSION = {
+    "rubric_assessment": {"_1": {"points": 8.0, "comments": "Tighten the aims."}},
+    "submission_comments": [
+        {
+            "author_name": "Pat Professor",
+            "created_at": "2026-12-05T15:00:00Z",
+            "comment": "Strong start.",
+        }
+    ],
+}
+
+ANNOUNCEMENTS = [
+    {
+        "id": 42,
+        "context_code": "course_101",
+        "title": "Room change",
+        "posted_at": "2026-11-20T15:00:00Z",
+        "user_name": "Pat Professor",
+        "message": (
+            '<p>We meet in <a href="https://canvas.test/courses/101/files/501">'
+            "Room 4</a> from now on.</p>"
+        ),
+    },
+    {
+        "id": 40,
+        "context_code": "course_102",
+        "title": "Welcome",
+        "posted_at": "2026-11-03T15:00:00Z",
+        "user_name": "Lee Mentor",
+        "message": "<p>" + "Welcome to the rotation. " * 200 + "</p>",
+    },
+]
+
+SYLLABUS = (
+    "<h2>Schedule</h2><table><tr><th>Date</th><th>Topic</th></tr>"
+    "<tr><td>Dec 3</td><td>Exam review</td></tr></table>"
+)
+
+TOPIC = {
+    "id": 41,
+    "title": "Pick a journal club day",
+    "user_name": "Pat Professor",
+    "posted_at": "2026-11-10T15:00:00Z",
+    "message": "<p>Which day suits you?</p>",
+}
+
+TOPIC_VIEW = {
+    "participants": [
+        {"id": 1, "display_name": "Sam Student"},
+        {"id": 2, "display_name": "Pat Professor"},
+    ],
+    "view": [
+        {
+            "id": 1,
+            "user_id": 2,
+            "created_at": "2026-11-10T16:00:00Z",
+            "message": "<p>I prefer Thursday.</p>",
+            "replies": [{"id": 2, "user_id": 1, "message": "<p>Thursday works.</p>"}],
+        },
+        {"id": 3, "deleted": True},
+    ],
+}
+
 ROUTES = {
-    "/api/v1/courses/101": COURSES[0],
+    "/api/v1/courses/101/assignments": ASSIGNMENTS,
+    "/api/v1/courses/104/assignments": [],
+    "/api/v1/courses/101/assignments/7": ESSAY,
+    "/api/v1/courses/101/assignments/7/submissions/self": ESSAY_SUBMISSION,
+    "/api/v1/announcements": ANNOUNCEMENTS,
+    "/api/v1/courses/101/pages/reading-guide": {
+        "title": "Reading guide",
+        "updated_at": "2026-11-02T15:00:00Z",
+        "body": "<p>Read chapters 1 to 3.</p>",
+    },
+    "/api/v1/courses/101/discussion_topics/41": TOPIC,
+    "/api/v1/courses/101/discussion_topics/41/view": TOPIC_VIEW,
+    "/api/v1/courses/101": COURSES[0] | {"syllabus_body": SYLLABUS},
     "/api/v1/courses/102": COURSES[1],
     "/api/v1/courses/101/files/501": stored_file(501, "lecture.pdf"),
     "/api/v1/courses/101/files/502": stored_file(502, "lecture.pdf"),

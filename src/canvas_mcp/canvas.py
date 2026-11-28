@@ -9,22 +9,33 @@ from pathlib import Path
 import httpx2
 
 from canvas_mcp import _feed, _mirror
+from canvas_mcp._prose import excerpt, prose
 from canvas_mcp._session import Session, canvas_host
 from canvas_mcp._timestamps import local_time
 from canvas_mcp.errors import CanvasError, StaleSession
 from canvas_mcp.records import (
+    Announcement,
+    Assignment,
+    AssignmentRow,
     CalendarEvent,
+    Comment,
     Course,
+    Discussion,
     DueItem,
+    Entry,
     MirroredFile,
     MirrorReport,
     Module,
     ModuleItem,
+    Prose,
     RawPage,
+    RubricRow,
     SkippedFile,
 )
 
 REFUSED_QUERY_KEYS = {"as_user_id", "access_token"}
+BODY_LIMIT = 20_000
+POST_LIMIT = 2_000
 
 
 class Canvas:
@@ -335,6 +346,259 @@ class Canvas:
             str(target), found["size"], local_time(found["updated_at"]), state
         )
 
+    def assignments(self, course: int) -> list[AssignmentRow]:
+        """List a course's assignments with the student's score on each.
+
+        This is the gradebook view of one course. A course with no
+        assignments returns an empty list.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+
+        Returns
+        -------
+        list of AssignmentRow
+
+        Examples
+        --------
+        >>> [(row.name, row.score) for row in canvas.assignments(101)]
+        [('Problem set', None), ('Essay draft', 17.5)]
+        >>> canvas.assignments(104)
+        []
+        """
+        rows = self._session.pages(
+            f"/api/v1/courses/{course}/assignments",
+            {"include[]": "submission", "order_by": "due_at"},
+        )
+        return [_assignment_row(row) for row in rows]
+
+    def assignment(self, course: int, assignment: int, offset: int = 0) -> Assignment:
+        """Read one assignment: instructions, rubric, score and feedback.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        assignment
+            Assignment id from `assignments`, `due` or `modules`.
+        offset
+            Characters of the description to skip, to read on after a result
+            whose `remaining` was not zero.
+
+        Returns
+        -------
+        Assignment
+
+        Examples
+        --------
+        >>> essay = canvas.assignment(course=101, assignment=7)
+        >>> essay.description
+        'Submit a two page draft. Use the template (https://canvas.test/courses/101/files/503).'
+        >>> [comment.text for comment in essay.feedback]
+        ['Strong start.']
+        """  # noqa: E501
+        base = f"/api/v1/courses/{course}/assignments/{assignment}"
+        found = self._session.read(base, {"include[]": "submission"})
+        submission = self._session.read(
+            f"{base}/submissions/self",
+            {"include[]": ["submission_comments", "rubric_assessment"]},
+        )
+        assessed = submission.get("rubric_assessment") or {}
+        description, remaining = excerpt(
+            prose(found.get("description")), offset, BODY_LIMIT
+        )
+        return Assignment(
+            summary=_assignment_row(found),
+            submission_types=found.get("submission_types") or [],
+            url=found.get("html_url"),
+            description=description,
+            remaining=remaining,
+            rubric=[
+                RubricRow(
+                    criterion=row.get("description", ""),
+                    points=row.get("points"),
+                    awarded=assessed.get(row["id"], {}).get("points"),
+                    comment=assessed.get(row["id"], {}).get("comments") or None,
+                )
+                for row in found.get("rubric") or []
+            ],
+            feedback=[
+                Comment(
+                    author=comment.get("author_name"),
+                    posted=local_time(comment.get("created_at")),
+                    text=comment.get("comment", ""),
+                )
+                for comment in submission.get("submission_comments") or []
+            ],
+        )
+
+    def announcements(self, since: date | None = None) -> list[Announcement]:
+        """List recent announcements across every course, newest first.
+
+        Parameters
+        ----------
+        since
+            First local day to include. Defaults to 14 days ago.
+
+        Returns
+        -------
+        list of Announcement
+            Long announcements are cut at 2,000 characters. `remaining` says
+            how much is left, and `discussion` returns the full text.
+
+        Examples
+        --------
+        >>> from datetime import date
+        >>> [news.title for news in canvas.announcements(since=date(2026, 11, 1))]
+        ['Room change', 'Welcome']
+        """
+        since = since or date.today() - timedelta(days=14)
+        rows = self._session.pages(
+            "/api/v1/announcements",
+            {
+                "context_codes[]": [f"course_{course.id}" for course in self.courses()],
+                "start_date": datetime.combine(since, time.min)
+                .astimezone()
+                .isoformat(),
+                "end_date": datetime.now().astimezone().isoformat(),
+            },
+        )
+        found = []
+        for row in rows:
+            text, remaining = excerpt(prose(row.get("message")), 0, POST_LIMIT)
+            found.append(
+                Announcement(
+                    course_id=int(row["context_code"].removeprefix("course_")),
+                    id=row["id"],
+                    title=row.get("title", ""),
+                    posted=local_time(row.get("posted_at")),
+                    author=row.get("user_name"),
+                    text=text,
+                    remaining=remaining,
+                )
+            )
+        return found
+
+    def syllabus(self, course: int, offset: int = 0) -> Prose:
+        """Read a course's syllabus as plain text.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        offset
+            Characters to skip, to read on after a result whose `remaining`
+            was not zero.
+
+        Returns
+        -------
+        Prose
+            `text` is empty when the course has no syllabus in Canvas. Look
+            in `modules` for a syllabus file in that case.
+
+        Examples
+        --------
+        >>> canvas.syllabus(101).text.splitlines()
+        ['Schedule', '', 'Date | Topic', 'Dec 3 | Exam review']
+        """
+        found = self._session.read(
+            f"/api/v1/courses/{course}", {"include[]": "syllabus_body"}
+        )
+        text, remaining = excerpt(prose(found.get("syllabus_body")), offset, BODY_LIMIT)
+        return Prose(found.get("name", ""), None, text, remaining)
+
+    def page(self, course: int, page: str, offset: int = 0) -> Prose:
+        """Read one course page as plain text.
+
+        Canvas records this as the student viewing the page.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        page
+            Page slug, the `page` field of a module item of kind `Page`.
+        offset
+            Characters to skip, to read on after a result whose `remaining`
+            was not zero.
+
+        Returns
+        -------
+        Prose
+
+        Examples
+        --------
+        >>> canvas.page(course=101, page="reading-guide").text
+        'Read chapters 1 to 3.'
+        """
+        found = self._session.read(f"/api/v1/courses/{course}/pages/{page}")
+        text, remaining = excerpt(prose(found.get("body")), offset, BODY_LIMIT)
+        return Prose(
+            found.get("title", ""), local_time(found.get("updated_at")), text, remaining
+        )
+
+    def discussion(self, course: int, topic: int, limit: int = 50) -> Discussion:
+        """Read a discussion topic or an announcement with its replies.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        topic
+            Topic id: the `id` of an announcement, or the `content_id` of a
+            module item of kind `Discussion`.
+        limit
+            Most posts to return, in reading order.
+
+        Returns
+        -------
+        Discussion
+            `omitted` counts the posts left out. Each post is cut at 2,000
+            characters and reports what `remaining`.
+
+        Examples
+        --------
+        >>> topic = canvas.discussion(course=101, topic=41)
+        >>> [(entry.depth, entry.author) for entry in topic.entries]
+        [(0, 'Pat Professor'), (1, 'Sam Student'), (0, None)]
+        """
+        base = f"/api/v1/courses/{course}/discussion_topics/{topic}"
+        found = self._session.read(base)
+        view = self._session.read(f"{base}/view")
+        names = {
+            person["id"]: person.get("display_name")
+            for person in view.get("participants") or []
+        }
+        entries = []
+
+        def walk(posts: list[dict], depth: int) -> None:
+            for post in posts:
+                text, remaining = excerpt(prose(post.get("message")), 0, POST_LIMIT)
+                entries.append(
+                    Entry(
+                        author=names.get(post.get("user_id")),
+                        posted=local_time(post.get("created_at")),
+                        depth=depth,
+                        text="[deleted]" if post.get("deleted") else text,
+                        remaining=remaining,
+                    )
+                )
+                walk(post.get("replies") or [], depth + 1)
+
+        walk(view.get("view") or [], 0)
+        text, remaining = excerpt(prose(found.get("message")), 0, BODY_LIMIT)
+        return Discussion(
+            title=found.get("title", ""),
+            author=found.get("user_name"),
+            posted=local_time(found.get("posted_at")),
+            text=text,
+            remaining=remaining,
+            entries=entries[:limit],
+            omitted=max(len(entries) - limit, 0),
+        )
+
     def raw(self, path: str) -> RawPage:
         """GET any Canvas API path and return one page of its raw JSON.
 
@@ -392,6 +656,21 @@ class Canvas:
 
     def _absolute(self, url: str | None) -> str | None:
         return f"https://{canvas_host()}{url}" if url and url.startswith("/") else url
+
+
+def _assignment_row(found: dict) -> AssignmentRow:
+    submission = found.get("submission") or {}
+    return AssignmentRow(
+        id=found["id"],
+        name=found.get("name", ""),
+        due=local_time(found.get("due_at")),
+        points=found.get("points_possible"),
+        state=submission.get("workflow_state"),
+        score=submission.get("score"),
+        grade=submission.get("grade"),
+        late=submission.get("late"),
+        missing=submission.get("missing"),
+    )
 
 
 def _day(moment: datetime | date) -> date:
