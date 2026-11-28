@@ -1,0 +1,45 @@
+[project]
+name = "canvas-mcp"
+version = "0.0.0"
+description = "Read-only Canvas access for one student, as a CLI and an MCP server."
+authors = [
+    { name = "Christian Ramirez", email = "chrisram0403@proton.me" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "cyclopts>=5.5",
+    "httpx2>=2.16",
+    "mcp>=2.3",
+]
+
+[project.scripts]
+canvas = "canvas_mcp.cli:main"
+canvas-mcp = "canvas_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+exclude-newer = "7d"
+exclude-newer-package = { certifi = false }
+
+[tool.pytest.ini_options]
+addopts = "--doctest-modules"
+testpaths = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "D", "SIM"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"conftest.py" = ["D"]
