@@ -6,6 +6,8 @@ authors = [
     { name = "Christian Ramirez", email = "chrisram0403@proton.me" }
 ]
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "cyclopts>=5.5",
     "httpx2>=2.16",

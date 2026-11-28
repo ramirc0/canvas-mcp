@@ -94,6 +94,10 @@ uv run canvas due --help
 
 Christian Ramirez
 
+## License
+
+This project is licensed under the MIT License - see the LICENSE file for details
+
 ## Acknowledgments
 
 * [yt-dlp](https://github.com/yt-dlp/yt-dlp), for the idea of reading cookies
