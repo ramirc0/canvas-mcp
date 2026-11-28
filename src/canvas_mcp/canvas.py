@@ -6,10 +6,20 @@ from pathlib import Path
 
 import httpx2
 
+from canvas_mcp import _mirror
 from canvas_mcp._session import Session, canvas_host
 from canvas_mcp._timestamps import local_time
-from canvas_mcp.errors import CanvasError
-from canvas_mcp.records import Course, DueItem, Module, ModuleItem, RawPage
+from canvas_mcp.errors import CanvasError, StaleSession
+from canvas_mcp.records import (
+    Course,
+    DueItem,
+    MirroredFile,
+    MirrorReport,
+    Module,
+    ModuleItem,
+    RawPage,
+    SkippedFile,
+)
 
 REFUSED_QUERY_KEYS = {"as_user_id", "access_token"}
 
@@ -175,6 +185,98 @@ class Canvas:
             )
         return modules
 
+    def mirror(self, course: int) -> MirrorReport:
+        """Download every file in a course's modules to the local disk.
+
+        The local tree follows the module structure. Files that are already
+        current are skipped, so calling again is cheap and resumes a run that
+        was cut short. Nothing local is ever deleted. A file the module
+        requires the student to view is left for them to open in Canvas.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+
+        Returns
+        -------
+        MirrorReport
+
+        Examples
+        --------
+        >>> report = canvas.mirror(101)
+        >>> len(report.downloaded), report.unchanged, len(report.skipped)
+        (2, 0, 1)
+        """
+        root = self._course_directory(course)
+        downloaded, edited_locally, skipped, unchanged = [], [], [], 0
+        for module in self.modules(course):
+            directory = root / f"{module.position:02d}-{_mirror.safe_name(module.name)}"
+            files = []
+            for item in module.items:
+                if item.kind != "File":
+                    continue
+                if item.requirement == "must_view" and not item.completed:
+                    reason = "open it in Canvas first: the module requires viewing it"
+                    skipped.append(SkippedFile(item.title, reason))
+                    continue
+                try:
+                    file = self._unlocked_file(course, item.content_id)
+                except StaleSession:
+                    raise
+                except CanvasError as error:
+                    skipped.append(SkippedFile(item.title, str(error)))
+                    continue
+                files.append(file)
+            names = _mirror.distinct_names(files)
+            for file in files:
+                target = directory / names[file["id"]]
+                try:
+                    state = _mirror.store(self._session, file, target, root)
+                except StaleSession:
+                    raise
+                except CanvasError as error:
+                    skipped.append(SkippedFile(file["display_name"], str(error)))
+                    continue
+                relative = str(target.relative_to(root))
+                if state == "downloaded":
+                    downloaded.append(relative)
+                elif state == "edited locally":
+                    edited_locally.append(relative)
+                else:
+                    unchanged += 1
+        return MirrorReport(str(root), downloaded, unchanged, edited_locally, skipped)
+
+    def file(self, course: int, file: int) -> MirroredFile:
+        """Download one course file to the local disk and return where it is.
+
+        Use this for a file linked from an assignment, page or announcement.
+        The id is the number after `/files/` in such a link.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        file
+            File id.
+
+        Returns
+        -------
+        MirroredFile
+
+        Examples
+        --------
+        >>> canvas.file(course=101, file=501).size
+        13
+        """
+        found = self._unlocked_file(course, file)
+        root = self._course_directory(course)
+        target = root / "linked" / _mirror.safe_name(found["display_name"])
+        state = _mirror.store(self._session, found, target, root)
+        return MirroredFile(
+            str(target), found["size"], local_time(found["updated_at"]), state
+        )
+
     def raw(self, path: str) -> RawPage:
         """GET any Canvas API path and return one page of its raw JSON.
 
@@ -217,6 +319,18 @@ class Canvas:
         if following.host != canvas_host():
             raise CanvasError("Canvas pointed the next page at another host")
         return RawPage(data, following.raw_path.decode())
+
+    def _course_directory(self, course: int) -> Path:
+        code = self._session.read(f"/api/v1/courses/{course}").get("course_code", "")
+        return self._mirror_root / _mirror.safe_name(f"{course}-{code}")
+
+    def _unlocked_file(self, course: int, file: int) -> dict:
+        found = self._session.read(f"/api/v1/courses/{course}/files/{file}")
+        if found.get("locked_for_user"):
+            raise CanvasError(
+                found.get("lock_explanation") or "locked by the instructor"
+            )
+        return found
 
     def _absolute(self, url: str | None) -> str | None:
         return f"https://{canvas_host()}{url}" if url and url.startswith("/") else url

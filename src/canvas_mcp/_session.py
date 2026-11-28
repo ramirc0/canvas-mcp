@@ -95,8 +95,7 @@ class Session:
             timeout=30,
         )
 
-    def _response(self, url: str, params: dict | None) -> httpx2.Response:
-        path = httpx2.URL(url).path
+    def _send(self, url: str, params: dict | None) -> httpx2.Response:
         with self._lock:
             for _ in range(2):
                 if self._client is None:
@@ -107,19 +106,22 @@ class Session:
                     reason = type(error).__name__
                     raise CanvasError(f"could not reach Canvas: {reason}") from None
                 if not is_dead_session(response):
-                    break
+                    return response
                 self._client.close()
                 self._client = None
-            else:
-                raise StaleSession(
-                    "Canvas rejected the credential. Log into Canvas in Firefox "
-                    "again, or replace CANVAS_TOKEN if it is set."
-                )
+        raise StaleSession(
+            "Canvas rejected the credential. Log into Canvas in Firefox "
+            "again, or replace CANVAS_TOKEN if it is set."
+        )
+
+    def _response(self, url: str, params: dict | None) -> httpx2.Response:
+        path = httpx2.URL(url).path
+        response = self._send(url, params)
         if denial(response) == "unauthorized":
             raise NotPermitted(f"Canvas denies this student access to {path}")
         if response.status_code == 404:
             raise CanvasError(f"Canvas has no {path}")
-        if response.status_code != 200:
+        if response.status_code != 200 and not response.is_redirect:
             raise CanvasError(f"Canvas answered HTTP {response.status_code} for {path}")
         return response
 
@@ -153,7 +155,13 @@ class Session:
         return response.text
 
     def download(self, url: str, target: Path, what: str) -> int:
-        """Stream a secret URL to `target` and return the byte count."""
+        """Stream a file URL to `target` and return the byte count.
+
+        A URL on the Canvas host is asked once with the credential, for the
+        signed location Canvas redirects to. Every later hop goes out bare.
+        """
+        if httpx2.URL(url).host == canvas_host():
+            url = self._response(url, None).headers.get("location", url)
         try:
             with self._bare.stream("GET", url) as response:
                 if response.status_code != 200:

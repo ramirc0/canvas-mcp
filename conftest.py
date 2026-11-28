@@ -95,7 +95,49 @@ MODULES = [
     {"id": 12, "position": 2, "name": "Week 2", "state": "unlocked"},
 ]
 
+
+def stored_file(id, name, course=101, **extra):
+    return {
+        "id": id,
+        "display_name": name,
+        "size": len(FILE_BYTES),
+        "updated_at": "2026-11-02T15:00:00Z",
+        "url": f"https://canvas.test/files/{id}/download?download_frd=1",
+        "locked_for_user": False,
+        **extra,
+    }
+
+
+FILE_BYTES = b"lecture bytes"
+
+HOSTILE_MODULES = [
+    {
+        "id": 21,
+        "position": 1,
+        "name": "../../Escape",
+        "items": [
+            module_item(6, "File", "Hidden script", content_id=504),
+            module_item(7, "File", "Exam key", content_id=505),
+            module_item(8, "File", "Staff only", content_id=506),
+            module_item(9, "File", "Truncated", content_id=507),
+        ],
+    }
+]
+
+DENIED = {"/api/v1/courses/102/files/506"}
+
 ROUTES = {
+    "/api/v1/courses/101": COURSES[0],
+    "/api/v1/courses/102": COURSES[1],
+    "/api/v1/courses/101/files/501": stored_file(501, "lecture.pdf"),
+    "/api/v1/courses/101/files/502": stored_file(502, "lecture.pdf"),
+    "/api/v1/courses/101/files/503": stored_file(503, "protocol.pdf"),
+    "/api/v1/courses/102/files/504": stored_file(504, "../../.hidden/evil.py"),
+    "/api/v1/courses/102/files/505": stored_file(
+        505, "key.pdf", locked_for_user=True, lock_explanation="Locked until 12 Dec."
+    ),
+    "/api/v1/courses/102/files/507": stored_file(507, "short.pdf", size=99),
+    "/api/v1/courses/102/modules": HOSTILE_MODULES,
     "/api/v1/users/self": {"id": 1, "name": "Sam Student"},
     "/api/v1/courses": COURSES,
     "/api/v1/planner/items": PLANNER,
@@ -107,6 +149,15 @@ ROUTES = {
 
 def synthetic_canvas(request: httpx2.Request) -> httpx2.Response:
     """Serve an invented Canvas. No value here comes from a real account."""
+    if request.url.host == "files.test":
+        assert "cookie" not in request.headers
+        assert "authorization" not in request.headers
+        return httpx2.Response(200, content=FILE_BYTES)
+    if request.url.path.startswith("/files/"):
+        signed = f"https://files.test{request.url.path}?sf_verifier=CANARY-verifier"
+        return httpx2.Response(302, headers={"Location": signed})
+    if request.url.path in DENIED:
+        return httpx2.Response(403, json={"status": "unauthorized"})
     body = ROUTES.get(request.url.path)
     if body is None:
         return httpx2.Response(404, json={"errors": [{"message": "not found"}]})

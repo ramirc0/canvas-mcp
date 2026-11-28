@@ -199,7 +199,8 @@ def test_secret_urls_go_out_bare_and_stay_out_of_errors(tmp_path):
     assert canvas.download(url, target, "file 5") == 13
     assert target.read_bytes() == b"lecture bytes"
     assert canvas.text("https://feeds.test/CANARY-feed.ics", "calendar feed")
-    assert all("authorization" not in r.headers for r in seen)
+    carried = {r.url.host for r in seen if "authorization" in r.headers}
+    assert carried == {"canvas.test"}
     assert all("cookie" not in r.headers for r in seen)
 
     for call in (

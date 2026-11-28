@@ -95,6 +95,62 @@ class Module:
 
 
 @dataclass(frozen=True)
+class MirroredFile:
+    """One course file on the local disk.
+
+    `state` is `downloaded`, `unchanged` or `edited locally`. A file the
+    student edited after Canvas last changed it is kept as it is.
+
+    Examples
+    --------
+    >>> stored = canvas.file(course=101, file=501)
+    >>> stored.path.endswith("Canvas/101-BIO 500/linked/lecture.pdf"), stored.state
+    (True, 'downloaded')
+    """
+
+    path: str
+    size: int
+    updated: datetime
+    state: str
+
+
+@dataclass(frozen=True)
+class SkippedFile:
+    """A module file the mirror left alone, and why.
+
+    Examples
+    --------
+    >>> canvas.mirror(101).skipped
+    [SkippedFile(title='Protocol', reason='open it in Canvas first: the module requires viewing it')]
+    """  # noqa: E501
+
+    title: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class MirrorReport:
+    """What one mirror run did.
+
+    `downloaded` and `edited_locally` hold paths relative to `root`.
+
+    Examples
+    --------
+    >>> report = canvas.mirror(101)
+    >>> report.downloaded
+    ['01-Week 1/lecture (501).pdf', '01-Week 1/lecture (502).pdf']
+    >>> canvas.mirror(101).unchanged
+    2
+    """
+
+    root: str
+    downloaded: list[str]
+    unchanged: int
+    edited_locally: list[str]
+    skipped: list[SkippedFile]
+
+
+@dataclass(frozen=True)
 class RawPage:
     """One page of an arbitrary API response.
 
