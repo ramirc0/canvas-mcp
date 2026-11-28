@@ -28,7 +28,7 @@ request that is not a `GET` over `https` to the configured host.
 ### Installing
 
 ```sh
-git clone <this repository> canvas-mcp
+git clone https://github.com/ramirc0/canvas-mcp
 cd canvas-mcp
 uv sync
 ```
