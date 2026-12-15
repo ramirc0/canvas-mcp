@@ -1,8 +1,9 @@
 """Read-only questions a student asks of Canvas."""
 
+import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
@@ -10,10 +11,12 @@ import httpx2
 
 from canvas_mcp import _feed, _mirror
 from canvas_mcp._prose import excerpt, prose
-from canvas_mcp._session import Session, canvas_host
+from canvas_mcp._session import VIEWER, Session, canvas_host
 from canvas_mcp._timestamps import local_time
 from canvas_mcp.errors import CanvasError, StaleSession
 from canvas_mcp.records import (
+    Annotation,
+    Annotations,
     Announcement,
     Assignment,
     AssignmentRow,
@@ -36,6 +39,7 @@ from canvas_mcp.records import (
 REFUSED_QUERY_KEYS = {"as_user_id", "access_token"}
 BODY_LIMIT = 20_000
 POST_LIMIT = 2_000
+NOTE_LIMIT = 100
 
 
 class Canvas:
@@ -380,6 +384,9 @@ class Canvas:
     def assignment(self, course: int, assignment: int, offset: int = 0) -> Assignment:
         """Read one assignment: instructions, rubric, score and feedback.
 
+        `feedback` holds the comments beside the submission. Notes made on
+        the submitted file itself are in `annotations`.
+
         Parameters
         ----------
         course
@@ -436,6 +443,56 @@ class Canvas:
                 for comment in submission.get("submission_comments") or []
             ],
         )
+
+    def annotations(self, course: int, assignment: int, offset: int = 0) -> Annotations:
+        """Read the notes a grader left on the student's submitted files.
+
+        These are the comments made in the Canvas document viewer, on
+        highlights, pins and typed text. Comments beside the submission are
+        in `assignment`. Canvas hides annotations until the grade is posted.
+        Canvas records this as the student viewing the feedback, and marks
+        the annotations read.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        assignment
+            Assignment id from `assignments`, `due` or `modules`.
+        offset
+            Notes to skip, to read on after a result whose `omitted` was not
+            zero.
+
+        Returns
+        -------
+        Annotations
+            `notes` run by file, then page, with each reply after the note it
+            answers. `omitted` counts the notes left out. `wordless` counts
+            marks with no text, such as a bare highlight.
+
+        Examples
+        --------
+        >>> found = canvas.annotations(course=101, assignment=7)
+        >>> [(note.page, note.kind, note.text) for note in found.notes][:2]
+        [(1, 'highlight', 'Tighten this claim.'), (1, 'highlight', 'Will do.')]
+        >>> found.omitted, found.wordless
+        (0, 1)
+        """
+        notes, wordless = [], 0
+        for file, viewer in self._viewers(course, assignment):
+            body = self._session.text(
+                f"{VIEWER}/2018-04-06/sessions/{viewer}/annotations", "annotations"
+            )
+            found, bare = _notes(file["display_name"], body)
+            notes += found
+            wordless += bare
+        shown, room = [], BODY_LIMIT // 2
+        for note in notes[offset : offset + NOTE_LIMIT]:
+            room -= len(note.text)
+            if room < 0:
+                break
+            shown.append(note)
+        return Annotations(shown, max(len(notes) - offset - len(shown), 0), wordless)
 
     def announcements(self, since: date | None = None) -> list[Announcement]:
         """List recent announcements across every course, newest first.
@@ -639,6 +696,11 @@ class Canvas:
                 f"raw refuses {sorted(refused) or 'include[]=read_status'}: "
                 "it would act as someone else or change what is marked read"
             )
+        if url.path == "/api/v1/canvadoc_session":
+            raise CanvasError(
+                "raw refuses a document viewer link: it holds no JSON, and "
+                "opening it marks annotations read. Use `annotations`."
+            )
         if "/conversations" in url.path:
             url = url.copy_set_param("auto_mark_as_read", "false")
         data, following = self._session.page(str(url))
@@ -648,6 +710,15 @@ class Canvas:
         if following.host != canvas_host():
             raise CanvasError("Canvas pointed the next page at another host")
         return RawPage(data, following.raw_path.decode())
+
+    def _viewers(self, course: int, assignment: int) -> Iterator[tuple[dict, str]]:
+        """Open the document viewer on each file of the student's submission."""
+        submission = self._session.read(
+            f"/api/v1/courses/{course}/assignments/{assignment}/submissions/self"
+        )
+        for file in submission.get("attachments") or []:
+            if (file.get("preview_url") or "").startswith("/api/v1/canvadoc_session"):
+                yield file, self._session.viewer(file["preview_url"])
 
     def _course_directory(self, course: int) -> Path:
         code = self._session.read(f"/api/v1/courses/{course}").get("course_code", "")
@@ -688,6 +759,52 @@ def _assignment_row(found: dict, submission: dict) -> AssignmentRow:
         posted=local_time(submission.get("posted_at")),
         comments=comments,
     )
+
+
+def _notes(file: str, body: str) -> tuple[list[Annotation], int]:
+    """Return the notes in one file's annotations, and how many marks have none."""
+    try:
+        entries = [
+            entry for entry in json.loads(body)["data"] if not entry.get("deleted")
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise CanvasError(
+            "the document viewer answered with something other than annotations"
+        ) from None
+    entries.sort(
+        key=lambda entry: (entry.get("page") or 0, entry.get("created_at") or "")
+    )
+    replies = {}
+    for entry in entries:
+        if entry.get("inreplyto"):
+            replies.setdefault(entry["inreplyto"], []).append(entry)
+    notes, wordless = [], 0
+    for mark in entries:
+        if mark.get("inreplyto"):
+            continue
+        thread = [
+            entry
+            for entry in [mark, *replies.get(mark.get("id"), [])]
+            if (entry.get("contents") or "").strip()
+        ]
+        if not thread:
+            wordless += 1
+        for position, entry in enumerate(thread):
+            text, remaining = excerpt(entry["contents"].strip(), 0, POST_LIMIT)
+            notes.append(
+                Annotation(
+                    file=file,
+                    page=(mark.get("page") or 0) + 1,
+                    # The viewer's name for a pin is `text`.
+                    kind="point" if mark.get("type") == "text" else mark.get("type"),
+                    author=entry.get("user_name"),
+                    posted=local_time(entry.get("created_at")),
+                    reply=position > 0,
+                    text=text,
+                    remaining=remaining,
+                )
+            )
+    return notes, wordless
 
 
 def _day(moment: datetime | date) -> date:

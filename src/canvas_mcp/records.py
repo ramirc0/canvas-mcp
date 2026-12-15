@@ -200,6 +200,52 @@ class Assignment:
 
 
 @dataclass(frozen=True)
+class Annotation:
+    """One note a grader or the student left on a submitted file.
+
+    `page` counts from 1. `kind` is the mark the note sits on: `highlight`,
+    `strikeout`, `square`, `ink`, `freetext`, or `point` for a pin. `reply`
+    is True when the note answers the one before it on the same mark.
+    `remaining` counts the characters of `text` that were cut.
+
+    Examples
+    --------
+    >>> note = canvas.annotations(101, 7).notes[1]
+    >>> note.file, note.page, note.kind, note.reply, note.author, note.text
+    ('essay.pdf', 1, 'highlight', True, 'Sam Student', 'Will do.')
+    """
+
+    file: str
+    page: int
+    kind: str
+    author: str | None
+    posted: datetime | None
+    reply: bool
+    text: str
+    remaining: int
+
+
+@dataclass(frozen=True)
+class Annotations:
+    """The notes on one submission's files, in reading order.
+
+    `omitted` counts the notes after the last one returned. Pass the number
+    of notes already read to `Canvas.annotations` as `offset` to read on.
+    `wordless` counts marks with no text, such as a bare highlight.
+
+    Examples
+    --------
+    >>> found = canvas.annotations(101, 7)
+    >>> len(found.notes), found.omitted, found.wordless
+    (4, 0, 1)
+    """
+
+    notes: list[Annotation]
+    omitted: int
+    wordless: int
+
+
+@dataclass(frozen=True)
 class Announcement:
     """One course announcement.
 

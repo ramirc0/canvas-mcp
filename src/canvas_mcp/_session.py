@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -15,6 +16,10 @@ from canvas_mcp.errors import CanvasError, NotPermitted, StaleSession
 
 # httpx2 logs every request URL at INFO. File and feed URLs are bearer secrets.
 logging.getLogger("httpx2").setLevel(logging.WARNING)
+
+
+VIEWER = "https://canvadocs.instructure.com"
+VIEW = re.compile(re.escape(VIEWER) + r"/1/sessions/([^/?#]+)/view(\?.*)?")
 
 
 def canvas_host() -> str:
@@ -153,6 +158,18 @@ class Session:
         while following:
             body, following = self.page(following)
             yield from body
+
+    def viewer(self, preview: str) -> str:
+        """Open the document viewer on a submitted file and return its session id.
+
+        The id is a secret. Whoever holds it can annotate as the student.
+        Canvas marks the file's annotations read when it opens the viewer.
+        """
+        location = self._response(preview, None).headers.get("location", "")
+        opened = VIEW.fullmatch(location)
+        if opened is None:
+            raise CanvasError("Canvas did not open its document viewer on this file")
+        return opened[1]
 
     def text(self, url: str, what: str) -> str:
         """Return the body at a secret URL, sent without the credential."""

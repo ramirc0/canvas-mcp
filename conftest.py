@@ -204,7 +204,56 @@ ASSIGNMENTS = [
 
 ESSAY_SUBMISSION = ESSAY["submission"] | {
     "rubric_assessment": {"_1": {"points": 8.0, "comments": "Tighten the aims."}},
+    "attachments": [
+        {
+            "id": 601,
+            "display_name": "essay.pdf",
+            "preview_url": "/api/v1/canvadoc_session?blob=CANARY-blob",
+        },
+        {"id": 602, "display_name": "data.zip", "preview_url": None},
+    ],
 }
+
+VIEWER = "https://canvadocs.instructure.com"
+VIEW = f"{VIEWER}/1/sessions/CANARY-viewer/view?theme=dark"
+
+
+def mark(id, kind, page, when, **extra):
+    return {"id": id, "type": kind, "page": page, "created_at": when, **extra}
+
+
+def reply(id, parent, page, author, when, text, **extra):
+    return mark(
+        id,
+        "commentReply",
+        page,
+        when,
+        inreplyto=parent,
+        user_name=author,
+        contents=text,
+        **extra,
+    )
+
+
+PAT, SAM = "Pat Professor", "Sam Student"
+
+ESSAY_ANNOTATIONS = [
+    mark("m2", "text", 1, "2026-12-05T15:03:00.000Z"),
+    reply("r3", "m2", 1, PAT, "2026-12-05T15:03:30.000Z", "Cite the source."),
+    reply("r2", "m1", 0, SAM, "2026-12-06T15:00:00.000Z", "Will do."),
+    mark("m3", "highlight", 1, "2026-12-05T15:04:00.000Z"),
+    mark(
+        "m4",
+        "freetext",
+        0,
+        "2026-12-05T15:02:00.000Z",
+        user_name=PAT,
+        contents="Good figure.",
+    ),
+    mark("m1", "highlight", 0, "2026-12-05T15:01:00.000Z"),
+    reply("r1", "m1", 0, PAT, "2026-12-05T15:01:30.000Z", "Tighten this claim."),
+    reply("r4", "m1", 0, PAT, "2026-12-05T15:05:00.000Z", "Never mind.", deleted=True),
+]
 
 ANNOUNCEMENTS = [
     {
@@ -263,6 +312,7 @@ ROUTES = {
     "/api/v1/courses/104/assignments": [],
     "/api/v1/courses/101/assignments/7": ESSAY,
     "/api/v1/courses/101/assignments/7/submissions/self": ESSAY_SUBMISSION,
+    "/api/v1/courses/101/assignments/8/submissions/self": ASSIGNMENTS[0]["submission"],
     "/api/v1/announcements": ANNOUNCEMENTS,
     "/api/v1/courses/101/pages/reading-guide": {
         "title": "Reading guide",
@@ -291,15 +341,25 @@ ROUTES = {
 }
 
 
+def synthetic_viewer(request: httpx2.Request) -> httpx2.Response:
+    if request.url.path == "/2018-04-06/sessions/CANARY-viewer/annotations":
+        return httpx2.Response(200, json={"data": ESSAY_ANNOTATIONS})
+    return httpx2.Response(404)
+
+
 def synthetic_canvas(request: httpx2.Request) -> httpx2.Response:
     """Serve an invented Canvas. No value here comes from a real account."""
-    if request.url.host == "feeds.test":
-        assert "authorization" not in request.headers
-        return httpx2.Response(200, text=FEED)
-    if request.url.host == "files.test":
+    if request.url.host != "canvas.test":
         assert "cookie" not in request.headers
         assert "authorization" not in request.headers
+    if request.url.host == "feeds.test":
+        return httpx2.Response(200, text=FEED)
+    if request.url.host == "files.test":
         return httpx2.Response(200, content=FILE_BYTES)
+    if request.url.host == "canvadocs.instructure.com":
+        return synthetic_viewer(request)
+    if request.url.path == "/api/v1/canvadoc_session":
+        return httpx2.Response(302, headers={"Location": VIEW})
     if request.url.path.startswith("/files/"):
         signed = f"https://files.test{request.url.path}?sf_verifier=CANARY-verifier"
         return httpx2.Response(302, headers={"Location": signed})

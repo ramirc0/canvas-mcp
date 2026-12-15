@@ -7,6 +7,7 @@ import pytest
 from canvas_mcp._session import Session
 from canvas_mcp.canvas import Canvas, operations
 from canvas_mcp.errors import CanvasError
+from canvas_mcp.records import Annotations
 
 
 def test_courses_are_deduplicated_by_id_only(canvas):
@@ -38,6 +39,7 @@ def test_raw_returns_one_page_and_a_path_to_the_next(canvas):
         "/api/v1/users/self?as_user_id=2",
         "/api/v1/users/self?access_token=x",
         "/api/v1/courses/1/students/submissions?include[]=read_status",
+        "/api/v1/canvadoc_session?blob=x",
     ],
 )
 def test_raw_refuses_paths_that_leave_the_read_only_api(canvas, path):
@@ -139,6 +141,37 @@ def test_assignment_joins_rubric_ratings_and_feedback(canvas):
     assert "<" not in essay.description
 
 
+def test_annotations_put_each_reply_under_its_mark_in_page_order(canvas):
+    found = canvas.annotations(101, 7)
+    assert [(n.page, n.kind, n.reply, n.author, n.text) for n in found.notes] == [
+        (1, "highlight", False, "Pat Professor", "Tighten this claim."),
+        (1, "highlight", True, "Sam Student", "Will do."),
+        (1, "freetext", False, "Pat Professor", "Good figure."),
+        (2, "point", False, "Pat Professor", "Cite the source."),
+    ]
+    assert (found.omitted, found.wordless) == (0, 1)
+    assert {n.file for n in found.notes} == {"essay.pdf"}
+    assert found.notes[0].posted.isoformat() == "2026-12-05T10:01:30-05:00"
+    assert "CANARY" not in repr(found)
+
+
+def test_annotations_read_on_from_an_offset(canvas):
+    rest = canvas.annotations(101, 7, offset=3)
+    assert [n.text for n in rest.notes] == ["Cite the source."]
+    assert canvas.annotations(101, 7, offset=9) == Annotations([], 0, 1)
+
+
+def test_a_submission_without_files_has_no_annotations(canvas):
+    assert canvas.annotations(101, 8) == Annotations([], 0, 0)
+
+
+def test_a_viewer_that_answers_something_else_is_named(canvas, monkeypatch):
+    monkeypatch.setattr(canvas._session, "text", lambda url, what: "<html>")
+    with pytest.raises(CanvasError, match="document viewer") as raised:
+        canvas.annotations(101, 7)
+    assert "CANARY" not in str(raised.value)
+
+
 def test_long_text_is_cut_with_a_count_and_can_be_continued(canvas):
     essay = canvas.assignment(101, 7, offset=9)
     assert essay.description.startswith("two page draft")
@@ -171,24 +204,36 @@ def test_results_stay_within_one_tool_response_on_an_oversized_course():
         "/api/v1/courses/9": {"name": "Big", "syllabus_body": wall},
         "/api/v1/courses/9/pages/long": {"title": "Long", "body": wall},
         "/api/v1/courses/9/assignments/1": {"id": 1, "description": wall},
-        "/api/v1/courses/9/assignments/1/submissions/self": {},
+        "/api/v1/courses/9/assignments/1/submissions/self": {
+            "attachments": [
+                {"display_name": "big.pdf", "preview_url": "/api/v1/canvadoc_session"}
+            ]
+        },
+        "/2018-04-06/sessions/big/annotations": {
+            "data": [
+                {"id": n, "type": "freetext", "page": n, "contents": wall}
+                for n in range(400)
+            ]
+        },
         "/api/v1/courses/9/discussion_topics/1": {"title": "Busy", "message": wall},
         "/api/v1/courses/9/discussion_topics/1/view": {"view": [post] * 400},
         "/api/v1/announcements": [
             {"id": n, "context_code": "course_9", "message": wall} for n in range(100)
         ],
     }
-    big = Canvas(
-        Session(
-            httpx2.MockTransport(
-                lambda request: httpx2.Response(200, json=bodies[request.url.path])
-            )
-        )
-    )
+
+    def oversized(request):
+        if request.url.path == "/api/v1/canvadoc_session":
+            view = "https://canvadocs.instructure.com/1/sessions/big/view"
+            return httpx2.Response(302, headers={"Location": view})
+        return httpx2.Response(200, json=bodies[request.url.path])
+
+    big = Canvas(Session(httpx2.MockTransport(oversized)))
     results = {
         "syllabus": big.syllabus(9),
         "page": big.page(9, "long"),
         "assignment": big.assignment(9, 1),
+        "annotations": big.annotations(9, 1),
         "discussion": big.discussion(9, 1),
         "discussion, 200 posts": big.discussion(9, 1, limit=200),
         "announcements": big.announcements(since=date(2026, 1, 1)),
@@ -197,5 +242,8 @@ def test_results_stay_within_one_tool_response_on_an_oversized_course():
         size = len(pydantic.TypeAdapter(type(result)).dump_json(result))
         assert size < 40_000, name
     assert results["page"].remaining == 39_999
+    assert results["annotations"].omitted == 395
+    assert all(note.remaining for note in results["annotations"].notes)
+    assert big.annotations(9, 1, offset=5).notes[0].page == 6
     assert results["discussion"].omitted == 350
     assert all(entry.remaining for entry in results["discussion"].entries)

@@ -203,6 +203,46 @@ def test_a_json_read_that_redirects_is_named_without_its_target():
     )
 
 
+VIEWER = "https://canvadocs.instructure.com"
+
+
+def test_viewer_returns_only_the_session_id():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx2.Response(
+            302, headers={"Location": f"{VIEWER}/1/sessions/CANARY-id/view?theme=dark"}
+        )
+
+    opened = session(handler).viewer("/api/v1/canvadoc_session?blob=CANARY-blob")
+    assert opened == "CANARY-id"
+    assert seen[0].url.params["blob"] == "CANARY-blob"
+    assert seen[0].headers["authorization"] == "Bearer CANARY-token"
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://elsewhere.test/1/sessions/CANARY-id/view",
+        f"{VIEWER}.elsewhere.test/1/sessions/CANARY-id/view",
+        "http://canvadocs.instructure.com/1/sessions/CANARY-id/view",
+        f"{VIEWER}/1/sessions/CANARY-id/edit",
+        f"{VIEWER}/1/sessions/CANARY-id/extra/view",
+        None,
+    ],
+)
+def test_a_viewer_anywhere_else_is_refused_without_its_url(location):
+    def handler(request):
+        if location is None:
+            return json_ok({})
+        return httpx2.Response(302, headers={"Location": location})
+
+    with pytest.raises(CanvasError, match="document viewer") as raised:
+        session(handler).viewer("/api/v1/canvadoc_session?blob=CANARY-blob")
+    assert "CANARY" not in str(raised.value)
+
+
 def test_secret_urls_go_out_bare_and_stay_out_of_errors(tmp_path):
     seen = []
 

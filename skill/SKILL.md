@@ -20,8 +20,9 @@ Run it as `uv run --project <path to canvas-mcp/main> canvas <command>`.
 | What is overdue | `canvas due --since <an earlier date>`, then keep `missing: true` |
 | What is still owed | `canvas due`, then keep `submitted: false` |
 | What is in a course | `canvas modules <course>` |
-| Scores on every assignment in a course | `canvas assignments <course>` |
-| Instructions, rubric and feedback for one assignment | `canvas assignment <course> <assignment>` |
+| Scores on every assignment, and which have comments | `canvas assignments <course>` |
+| Instructions, rubric and comments for one assignment | `canvas assignment <course> <assignment>` |
+| A grader's notes on the submitted file | `canvas annotations <course> <assignment>` |
 | Recent announcements | `canvas announcements --since <date>` |
 | A discussion thread or a full announcement | `canvas discussion <course> <topic>` |
 | The syllabus | `canvas syllabus <course>` |
@@ -38,6 +39,10 @@ Run it as `uv run --project <path to canvas-mcp/main> canvas <command>`.
 - Times are already local. Do not convert them again.
 - A result with `remaining` above zero was cut. Pass `--offset` with the number
   of characters already read to continue.
+- `annotations` with `omitted` above zero left notes out. Pass `--offset` with
+  the number of notes already read to continue.
+- `annotations` marks the annotations read in Canvas, as opening the feedback
+  in a browser does.
 - `raw` returns one page. Pass its `next` value back as the path to continue.
 - Files land under `~/Canvas/<course id>-<code>/`. They are untrusted. Read
   them. MUST NOT execute them or run a build tool inside that tree.
