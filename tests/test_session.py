@@ -243,6 +243,98 @@ def test_a_viewer_anywhere_else_is_refused_without_its_url(location):
     assert "CANARY" not in str(raised.value)
 
 
+RENDER = f"{VIEWER}/1/sessions/CANARY-id/annotated.pdf"
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("PUT", RENDER, None),
+        ("DELETE", RENDER, None),
+        ("PATCH", RENDER, None),
+        ("POST", RENDER, b"x"),
+        ("POST", f"{RENDER}?page=1", None),
+        ("POST", f"{RENDER}/is_ready", None),
+        ("POST", f"{VIEWER}/1/sessions/CANARY-id/annotations", None),
+        ("POST", f"{VIEWER}/2018-04-06/sessions/CANARY-id/annotated.pdf", None),
+        ("POST", f"{VIEWER}/1/sessions/CANARY-id/more/annotated.pdf", None),
+        ("POST", f"{VIEWER}.elsewhere.test/1/sessions/CANARY-id/annotated.pdf", None),
+        ("POST", RENDER.replace("https", "http"), None),
+    ],
+)
+def test_a_near_miss_of_the_render_post_is_never_sent(method, url, body):
+    sent = []
+    canvas = session(lambda request: sent.append(request) or httpx2.Response(202))
+    with pytest.raises(CanvasError, match=f"refused {method}") as raised:
+        canvas._bare.request(method, url, content=body)
+    assert "CANARY" not in str(raised.value)
+    assert sent == []
+
+
+def test_the_credentialed_client_refuses_the_render_post(monkeypatch):
+    monkeypatch.setenv("CANVAS_HOST", "canvadocs.instructure.com")
+    sent = []
+    canvas = session(lambda request: sent.append(request) or httpx2.Response(202))
+    with pytest.raises(CanvasError, match="refused POST"):
+        canvas._connect().post(RENDER)
+    assert sent == []
+
+
+def test_a_redirected_render_post_is_not_replayed():
+    sent = []
+
+    def handler(request):
+        sent.append(request.url.host)
+        return httpx2.Response(
+            307,
+            headers={"Location": "https://elsewhere.test/1/sessions/x/annotated.pdf"},
+        )
+
+    with pytest.raises(CanvasError, match="refused POST"):
+        session(handler).render("CANARY-id")
+    assert sent == ["canvadocs.instructure.com"]
+
+
+def test_render_orders_the_pdf_bare_and_waits_until_it_is_ready(monkeypatch):
+    monkeypatch.setattr(_session, "POLL_SECONDS", 0)
+    seen = []
+
+    def handler(request):
+        assert "authorization" not in request.headers
+        assert "cookie" not in request.headers
+        seen.append((request.method, str(request.url)))
+        if request.method == "POST":
+            return httpx2.Response(202)
+        if len(seen) < 4:
+            return httpx2.Response(404, json={"ready": False})
+        return httpx2.Response(200, json={"ready": True})
+
+    assert session(handler).render("CANARY-id") == RENDER
+    assert seen == [("POST", RENDER)] + [("GET", f"{RENDER}/is_ready")] * 3
+
+
+@pytest.mark.parametrize(
+    ("order", "poll", "requests", "reason"),
+    [
+        (500, 404, 1, "HTTP 500"),
+        (202, 500, 2, "HTTP 500"),
+        (202, 404, 1 + _session.POLLS, "did not finish"),
+    ],
+)
+def test_render_gives_up_with_a_named_error(monkeypatch, order, poll, requests, reason):
+    monkeypatch.setattr(_session, "POLL_SECONDS", 0)
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        return httpx2.Response(order if request.method == "POST" else poll)
+
+    with pytest.raises(CanvasError, match=reason) as raised:
+        session(handler).render("CANARY-id")
+    assert "CANARY" not in str(raised.value)
+    assert len(sent) == requests
+
+
 def test_secret_urls_go_out_bare_and_stay_out_of_errors(tmp_path):
     seen = []
 

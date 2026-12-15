@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,9 @@ logging.getLogger("httpx2").setLevel(logging.WARNING)
 
 VIEWER = "https://canvadocs.instructure.com"
 VIEW = re.compile(re.escape(VIEWER) + r"/1/sessions/([^/?#]+)/view(\?.*)?")
+RENDER = re.compile(re.escape(VIEWER) + r"/1/sessions/[^/?#]+/annotated\.pdf")
+POLLS = 20
+POLL_SECONDS = 1.5
 
 
 def canvas_host() -> str:
@@ -42,14 +46,23 @@ def credential_headers(host: str) -> dict[str, str]:
 
 
 class ReadOnly(httpx2.BaseTransport):
-    """Refuse every request that is not a GET over https."""
+    """Refuse every request that is not a GET over https.
+
+    One other request passes: the empty POST that asks the document viewer to
+    render an annotated PDF. It changes nothing in the course.
+    """
 
     def __init__(self, inner: httpx2.BaseTransport):
         self.inner = inner
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         url = request.url
-        if (request.method, url.scheme) != ("GET", "https"):
+        render = (
+            request.method == "POST"
+            and RENDER.fullmatch(str(url))
+            and request.headers.get("content-length") == "0"
+        )
+        if (request.method, url.scheme) != ("GET", "https") and not render:
             raise CanvasError(
                 f"refused {request.method} {url.scheme}://{url.host}. "
                 "Only GET over https leaves this client."
@@ -170,6 +183,39 @@ class Session:
         if opened is None:
             raise CanvasError("Canvas did not open its document viewer on this file")
         return opened[1]
+
+    def render(self, viewer: str) -> str:
+        """Order an annotated PDF from a viewer session and return its URL once ready.
+
+        The order is the one request this client sends that is not a GET. It
+        goes out without the credential.
+        """
+        url = f"{VIEWER}/1/sessions/{viewer}/annotated.pdf"
+        try:
+            ordered = self._bare.post(url)
+            if not ordered.is_success:
+                raise CanvasError(
+                    f"the document viewer answered HTTP {ordered.status_code} "
+                    "to a render order"
+                )
+            for _ in range(POLLS):
+                ready = self._bare.get(f"{url}/is_ready")
+                if ready.status_code == 200:
+                    return url
+                if ready.status_code != 404:
+                    raise CanvasError(
+                        f"the document viewer answered HTTP {ready.status_code} "
+                        "while rendering"
+                    )
+                time.sleep(POLL_SECONDS)
+        except httpx2.HTTPError as error:
+            reason = type(error).__name__
+            raise CanvasError(
+                f"could not reach the document viewer: {reason}"
+            ) from None
+        raise CanvasError(
+            f"the document viewer did not finish in {POLLS * POLL_SECONDS:.0f} seconds"
+        )
 
     def text(self, url: str, what: str) -> str:
         """Return the body at a secret URL, sent without the credential."""
