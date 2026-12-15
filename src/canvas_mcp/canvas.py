@@ -468,7 +468,8 @@ class Canvas:
         Annotations
             `notes` run by file, then page, with each reply after the note it
             answers. `omitted` counts the notes left out. `wordless` counts
-            marks with no text, such as a bare highlight.
+            marks with no text, such as a bare highlight. `annotated_pdfs`
+            shows those.
 
         Examples
         --------
@@ -493,6 +494,52 @@ class Canvas:
                 break
             shown.append(note)
         return Annotations(shown, max(len(notes) - offset - len(shown), 0), wordless)
+
+    def annotated_pdfs(self, course: int, assignment: int) -> list[MirroredFile]:
+        """Save the student's submitted files as PDFs with the grader's marks on them.
+
+        Canvas draws the marks and their notes on each file its document
+        viewer can show. The PDFs land in the course's directory under
+        `annotated/`. A later call replaces them. Canvas records this as the
+        student viewing the feedback, and marks the annotations read.
+
+        Parameters
+        ----------
+        course
+            Course id from `courses`.
+        assignment
+            Assignment id from `assignments`, `due` or `modules`.
+
+        Returns
+        -------
+        list of MirroredFile
+            One per file. `state` is always `downloaded`, and `updated` is the
+            time of the call.
+
+        Examples
+        --------
+        >>> [saved] = canvas.annotated_pdfs(course=101, assignment=7)
+        >>> saved.path.endswith("Canvas/101-BIO 500/annotated/7-essay.pdf"), saved.size
+        (True, 25)
+        """
+        root = self._course_directory(course)
+        opened = list(self._viewers(course, assignment))
+        names = _mirror.distinct_names([file for file, _ in opened])
+        saved = []
+        for file, viewer in opened:
+            name = _mirror.safe_name(f"{assignment}-{names[file['id']]}")
+            if not name.lower().endswith(".pdf"):
+                name += ".pdf"
+            target = root / "annotated" / name
+            size = _mirror.store_rendered(
+                self._session, self._session.render(viewer), target, root
+            )
+            saved.append(
+                MirroredFile(
+                    str(target), size, datetime.now().astimezone(), "downloaded"
+                )
+            )
+        return saved
 
     def announcements(self, since: date | None = None) -> list[Announcement]:
         """List recent announcements across every course, newest first.

@@ -1,9 +1,11 @@
 from datetime import date
+from pathlib import Path
 
 import httpx2
 import pydantic
 import pytest
 
+import conftest
 from canvas_mcp._session import Session
 from canvas_mcp.canvas import Canvas, operations
 from canvas_mcp.errors import CanvasError
@@ -170,6 +172,50 @@ def test_a_viewer_that_answers_something_else_is_named(canvas, monkeypatch):
     with pytest.raises(CanvasError, match="document viewer") as raised:
         canvas.annotations(101, 7)
     assert "CANARY" not in str(raised.value)
+
+
+def test_annotated_pdfs_land_under_annotated_after_one_order_each(canvas, tmp_path):
+    [saved] = canvas.annotated_pdfs(101, 7)
+    target = tmp_path / "Canvas/101-BIO 500/annotated/7-essay.pdf"
+    assert (saved.path, saved.state) == (str(target), "downloaded")
+    assert saved.size == len(conftest.ANNOTATED_PDF)
+    assert target.read_bytes() == conftest.ANNOTATED_PDF
+    assert [path.name for path in target.parent.iterdir()] == ["7-essay.pdf"]
+    assert [method for method, _ in conftest.VIEWER_REQUESTS].count("POST") == 1
+
+
+def test_annotated_pdf_names_are_distinct_safe_and_end_in_pdf(canvas, monkeypatch):
+    files = [
+        {"id": 1, "display_name": "notes.docx"},
+        {"id": 2, "display_name": "notes.docx"},
+        {"id": 3, "display_name": "../../evil.PDF"},
+    ]
+    monkeypatch.setattr(
+        canvas,
+        "_viewers",
+        lambda course, assignment: [(f, "CANARY-viewer") for f in files],
+    )
+    saved = [Path(file.path) for file in canvas.annotated_pdfs(101, 7)]
+    assert [path.name for path in saved] == [
+        "7-notes (1).docx.pdf",
+        "7-notes (2).docx.pdf",
+        "7-evil.PDF",
+    ]
+    assert {path.parent.name for path in saved} == {"annotated"}
+
+
+def test_something_other_than_a_pdf_never_replaces_a_saved_one(canvas, monkeypatch):
+    [saved] = canvas.annotated_pdfs(101, 7)
+    monkeypatch.setattr(conftest, "ANNOTATED_PDF", b"<html>Sorry</html>")
+    with pytest.raises(CanvasError, match="other than a PDF"):
+        canvas.annotated_pdfs(101, 7)
+    assert Path(saved.path).read_bytes().startswith(b"%PDF-")
+    assert [path.name for path in Path(saved.path).parent.iterdir()] == ["7-essay.pdf"]
+
+
+def test_a_submission_without_files_saves_nothing(canvas):
+    assert canvas.annotated_pdfs(101, 8) == []
+    assert conftest.VIEWER_REQUESTS == []
 
 
 def test_long_text_is_cut_with_a_count_and_can_be_continued(canvas):

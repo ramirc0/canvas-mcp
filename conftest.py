@@ -4,6 +4,7 @@ import time
 import httpx2
 import pytest
 
+from canvas_mcp import _session
 from canvas_mcp._session import Session
 from canvas_mcp.canvas import Canvas
 
@@ -341,10 +342,27 @@ ROUTES = {
 }
 
 
+ANNOTATED_PDF = b"%PDF-1.7 essay with marks"
+VIEWER_REQUESTS = []
+
+
 def synthetic_viewer(request: httpx2.Request) -> httpx2.Response:
-    if request.url.path == "/2018-04-06/sessions/CANARY-viewer/annotations":
+    """Serve one viewer session. Its PDF exists only once it was ordered."""
+    pdf = "/1/sessions/CANARY-viewer/annotated.pdf"
+    asked = (request.method, request.url.path)
+    ordered = ("POST", pdf) in VIEWER_REQUESTS
+    polled = asked in VIEWER_REQUESTS
+    VIEWER_REQUESTS.append(asked)
+    if asked == ("GET", "/2018-04-06/sessions/CANARY-viewer/annotations"):
         return httpx2.Response(200, json={"data": ESSAY_ANNOTATIONS})
-    return httpx2.Response(404)
+    if asked == ("POST", pdf):
+        return httpx2.Response(202)
+    if asked == ("GET", f"{pdf}/is_ready"):
+        ready = ordered and polled
+        return httpx2.Response(200 if ready else 404, json={"ready": ready})
+    if asked == ("GET", pdf) and ordered:
+        return httpx2.Response(200, content=ANNOTATED_PDF)
+    return httpx2.Response(500 if asked == ("GET", pdf) else 404)
 
 
 def synthetic_canvas(request: httpx2.Request) -> httpx2.Response:
@@ -388,6 +406,8 @@ def canary(monkeypatch, capfd, caplog, tmp_path):
     monkeypatch.setenv("CANVAS_ICS_URL", "https://feeds.test/CANARY-feed.ics")
     monkeypatch.setenv("TZ", "America/New_York")
     time.tzset()
+    monkeypatch.setattr(_session, "POLL_SECONDS", 0)
+    VIEWER_REQUESTS.clear()
     caplog.set_level(logging.DEBUG)
     yield
     captured = capfd.readouterr()

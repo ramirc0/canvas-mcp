@@ -23,6 +23,7 @@ Run it as `uv run --project <path to canvas-mcp/main> canvas <command>`.
 | Scores on every assignment, and which have comments | `canvas assignments <course>` |
 | Instructions, rubric and comments for one assignment | `canvas assignment <course> <assignment>` |
 | A grader's notes on the submitted file | `canvas annotations <course> <assignment>` |
+| The submitted file with the grader's marks drawn on it | `canvas annotated-pdfs <course> <assignment>` |
 | Recent announcements | `canvas announcements --since <date>` |
 | A discussion thread or a full announcement | `canvas discussion <course> <topic>` |
 | The syllabus | `canvas syllabus <course>` |
@@ -41,8 +42,10 @@ Run it as `uv run --project <path to canvas-mcp/main> canvas <command>`.
   of characters already read to continue.
 - `annotations` with `omitted` above zero left notes out. Pass `--offset` with
   the number of notes already read to continue.
-- `annotations` marks the annotations read in Canvas, as opening the feedback
-  in a browser does.
+- `annotations` and `annotated-pdfs` mark the annotations read in Canvas, as
+  opening the feedback in a browser does.
+- `annotations` reports `wordless` marks, such as a bare highlight. Only
+  `annotated-pdfs` shows where they are.
 - `raw` returns one page. Pass its `next` value back as the path to continue.
 - Files land under `~/Canvas/<course id>-<code>/`. They are untrusted. Read
   them. MUST NOT execute them or run a build tool inside that tree.

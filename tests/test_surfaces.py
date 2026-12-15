@@ -30,6 +30,7 @@ def test_every_operation_is_a_tool_with_its_docstring(canvas):
     assert "Returns" in tools["courses"].description
     assert tools["courses"].annotations.read_only_hint is True
     assert tools["raw"].input_schema["required"] == ["path"]
+    assert tools["annotated_pdfs"].annotations.read_only_hint is False
     for name in server.WRITES_LOCAL_FILES & set(tools):
         assert tools[name].annotations.read_only_hint is False
 

@@ -13,8 +13,10 @@ a course holds, and where its files are on the disk.
 One core, `canvas_mcp.Canvas`, does the work. The `canvas` CLI and the
 `canvas-mcp` stdio server each register the same operations and add no logic.
 
-The client cannot write to Canvas. Its authenticated transport refuses any
-request that is not a `GET` over `https` to the configured host.
+The client cannot write to Canvas. Every request passes a transport that
+refuses anything but a `GET` over `https`, and the credential only goes to the
+configured host. One exception exists. An empty `POST`, sent without the
+credential, asks the Canvas document viewer to render an annotated PDF.
 
 ## Getting Started
 
@@ -53,6 +55,8 @@ From the command line:
 uv run canvas courses
 uv run canvas due --until 2026-12-31
 uv run canvas mirror 101
+uv run canvas annotations 101 7
+uv run canvas annotated-pdfs 101 7
 uv run canvas raw '/api/v1/users/self'
 ```
 
@@ -73,7 +77,11 @@ As an MCP server, for example in a `.mcp.json`:
 `skill/SKILL.md` tells an agent which CLI command answers which question.
 
 Course files are mirrored to `~/Canvas/<course id>-<code>/`. They are untrusted
-input. Do not execute anything from that tree.
+input. Do not execute anything from that tree. Submitted files with the
+grader's marks drawn on them land in its `annotated/` directory.
+
+`annotations` and `annotated-pdfs` open the Canvas document viewer. Canvas
+then marks the annotations read, as it does when you open them in a browser.
 
 ## Help
 

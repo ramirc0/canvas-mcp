@@ -333,7 +333,8 @@ class MirroredFile:
     """One course file on the local disk.
 
     `state` is `downloaded`, `unchanged` or `edited locally`. A file the
-    student edited after Canvas last changed it is kept as it is.
+    student edited after Canvas last changed it is kept as it is. An annotated
+    PDF is rendered anew on every call, so its state is always `downloaded`.
 
     Examples
     --------

@@ -32,14 +32,39 @@ def distinct_names(files: list[dict]) -> dict[int, str]:
     return names
 
 
+def part_for(target: Path, inside: Path) -> Path:
+    """Return the path a download of `target` is written to before it lands.
+
+    A target outside `inside` is refused.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or not target.resolve().is_relative_to(inside.resolve()):
+        raise CanvasError(f"refused to write outside {inside}")
+    return target.with_name(target.name + ".part")
+
+
+def store_rendered(session: Session, url: str, target: Path, inside: Path) -> int:
+    """Download a PDF the document viewer rendered and return its size.
+
+    An earlier copy at `target` is replaced.
+    """
+    part = part_for(target, inside)
+    written = session.download(url, part, "annotated PDF")
+    with part.open("rb") as rendered:
+        head = rendered.read(5)
+    if head != b"%PDF-":
+        part.unlink()
+        raise CanvasError("the document viewer sent something other than a PDF")
+    os.replace(part, target)
+    return written
+
+
 def store(session: Session, file: dict, target: Path, inside: Path) -> str:
     """Download `file` to `target` unless the local copy is current.
 
     Returns `downloaded`, `unchanged` or `edited locally`.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink() or not target.resolve().is_relative_to(inside.resolve()):
-        raise CanvasError(f"refused to write outside {inside}")
+    part = part_for(target, inside)
     updated = datetime.fromisoformat(file["updated_at"]).timestamp()
     if target.exists():
         local = target.stat()
@@ -47,7 +72,6 @@ def store(session: Session, file: dict, target: Path, inside: Path) -> str:
             return "unchanged"
         if local.st_mtime > updated:
             return "edited locally"
-    part = target.with_name(target.name + ".part")
     written = session.download(file["url"], part, f"file {file['id']}")
     if written != file["size"]:
         part.unlink()
