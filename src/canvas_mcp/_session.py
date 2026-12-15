@@ -36,6 +36,22 @@ def credential_headers(host: str) -> dict[str, str]:
     }
 
 
+class ReadOnly(httpx2.BaseTransport):
+    """Refuse every request that is not a GET over https."""
+
+    def __init__(self, inner: httpx2.BaseTransport):
+        self.inner = inner
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        url = request.url
+        if (request.method, url.scheme) != ("GET", "https"):
+            raise CanvasError(
+                f"refused {request.method} {url.scheme}://{url.host}. "
+                "Only GET over https leaves this client."
+            )
+        return self.inner.handle_request(request)
+
+
 class Pinned(httpx2.BaseTransport):
     """Refuse every request that is not a GET over https to one host."""
 
@@ -51,11 +67,6 @@ class Pinned(httpx2.BaseTransport):
                 f"Only GET https://{self.host} carries the credential."
             )
         return self.inner.handle_request(request)
-
-
-def refuse_plain_http(request: httpx2.Request) -> None:
-    if request.url.scheme != "https":
-        raise CanvasError("refused a download that is not https")
 
 
 def is_dead_session(response: httpx2.Response) -> bool:
@@ -76,14 +87,11 @@ class Session:
     """Lazy connection to Canvas. Nothing is read until the first request."""
 
     def __init__(self, transport: httpx2.BaseTransport | None = None):
-        self._transport = transport or httpx2.HTTPTransport()
+        self._transport = ReadOnly(transport or httpx2.HTTPTransport())
         self._client: httpx2.Client | None = None
         self._lock = threading.Lock()
         self._bare = httpx2.Client(
-            transport=self._transport,
-            follow_redirects=True,
-            timeout=60,
-            event_hooks={"request": [refuse_plain_http]},
+            transport=self._transport, follow_redirects=True, timeout=60
         )
 
     def _connect(self) -> httpx2.Client:

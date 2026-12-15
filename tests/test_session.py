@@ -68,6 +68,16 @@ def test_writes_are_refused_before_they_are_sent(method):
     assert sent == []
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH"])
+def test_no_client_a_session_holds_can_send_a_write(method):
+    sent = []
+    canvas = session(lambda request: sent.append(request) or json_ok({}))
+    for client in (canvas._bare, canvas._connect()):
+        with pytest.raises(CanvasError, match=f"refused {method}"):
+            client.request(method, "https://canvas.test/api/v1/courses/1")
+    assert sent == []
+
+
 @pytest.mark.parametrize(
     "url", ["https://elsewhere.test/api/v1/x", "http://canvas.test/api/v1/x"]
 )
