@@ -121,12 +121,14 @@ class AssignmentRow:
     """One assignment with the student's own result on it.
 
     `state` is the submission state: `unsubmitted`, `submitted`, `graded` or
-    `pending_review`.
+    `pending_review`. `posted` is when the grade and the comments were
+    released to the student. Canvas hides both until then. `comments` counts
+    the comments other people left, and is None when Canvas does not say.
 
     Examples
     --------
     >>> canvas.assignments(101)[0]
-    AssignmentRow(id=8, name='Problem set', due=datetime.datetime(2026, 11, 19, 23, 59, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400), 'EST')), points=10.0, state='unsubmitted', score=None, grade=None, late=False, missing=True)
+    AssignmentRow(id=8, name='Problem set', due=datetime.datetime(2026, 11, 19, 23, 59, tzinfo=datetime.timezone(datetime.timedelta(days=-1, seconds=68400), 'EST')), points=10.0, state='unsubmitted', score=None, grade=None, late=False, missing=True, posted=None, comments=0)
     """  # noqa: E501
 
     id: int
@@ -138,6 +140,8 @@ class AssignmentRow:
     grade: str | None
     late: bool | None
     missing: bool | None
+    posted: datetime | None
+    comments: int | None
 
 
 @dataclass(frozen=True)

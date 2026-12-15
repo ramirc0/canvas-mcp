@@ -349,7 +349,8 @@ class Canvas:
     def assignments(self, course: int) -> list[AssignmentRow]:
         """List a course's assignments with the student's score on each.
 
-        This is the gradebook view of one course. A course with no
+        This is the gradebook view of one course. A row whose `comments` is
+        above zero has feedback to read with `assignment`. A course with no
         assignments returns an empty list.
 
         Parameters
@@ -365,14 +366,16 @@ class Canvas:
         --------
         >>> [(row.name, row.score) for row in canvas.assignments(101)]
         [('Problem set', None), ('Essay draft', 17.5)]
+        >>> [row.comments for row in canvas.assignments(101)]
+        [0, 1]
         >>> canvas.assignments(104)
         []
         """
         rows = self._session.pages(
             f"/api/v1/courses/{course}/assignments",
-            {"include[]": "submission", "order_by": "due_at"},
+            {"include[]": ["submission", "submission_comments"], "order_by": "due_at"},
         )
-        return [_assignment_row(row) for row in rows]
+        return [_assignment_row(row, row.get("submission") or {}) for row in rows]
 
     def assignment(self, course: int, assignment: int, offset: int = 0) -> Assignment:
         """Read one assignment: instructions, rubric, score and feedback.
@@ -397,10 +400,10 @@ class Canvas:
         >>> essay.description
         'Submit a two page draft. Use the template (https://canvas.test/courses/101/files/503).'
         >>> [comment.text for comment in essay.feedback]
-        ['Strong start.']
+        ['Strong start.', 'Thank you.']
         """  # noqa: E501
         base = f"/api/v1/courses/{course}/assignments/{assignment}"
-        found = self._session.read(base, {"include[]": "submission"})
+        found = self._session.read(base)
         submission = self._session.read(
             f"{base}/submissions/self",
             {"include[]": ["submission_comments", "rubric_assessment"]},
@@ -410,7 +413,7 @@ class Canvas:
             prose(found.get("description")), offset, BODY_LIMIT
         )
         return Assignment(
-            summary=_assignment_row(found),
+            summary=_assignment_row(found, submission),
             submission_types=found.get("submission_types") or [],
             url=found.get("html_url"),
             description=description,
@@ -667,8 +670,11 @@ def _share(posts: int) -> int:
     return max(min(POST_LIMIT, BODY_LIMIT // 2 // max(posts, 1)), 20)
 
 
-def _assignment_row(found: dict) -> AssignmentRow:
-    submission = found.get("submission") or {}
+def _assignment_row(found: dict, submission: dict) -> AssignmentRow:
+    comments = submission.get("submission_comments")
+    if comments is not None:
+        student = submission.get("user_id")
+        comments = sum(comment.get("author_id") != student for comment in comments)
     return AssignmentRow(
         id=found["id"],
         name=found.get("name", ""),
@@ -679,6 +685,8 @@ def _assignment_row(found: dict) -> AssignmentRow:
         grade=submission.get("grade"),
         late=submission.get("late"),
         missing=submission.get("missing"),
+        posted=local_time(submission.get("posted_at")),
+        comments=comments,
     )
 
 

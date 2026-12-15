@@ -103,6 +103,31 @@ def test_assignments_carry_the_students_own_result(canvas):
     assert essay.due.isoformat() == "2026-12-03T23:59:00-05:00"
 
 
+def test_rows_count_feedback_from_others_and_carry_the_posted_time(canvas):
+    problem_set, essay = canvas.assignments(101)
+    assert (problem_set.comments, problem_set.posted) == (0, None)
+    assert essay.comments == 1
+    assert essay.posted.isoformat() == "2026-12-05T10:00:00-05:00"
+    assert canvas.assignment(101, 7).summary == essay
+
+
+def test_the_assignment_list_asks_canvas_for_comments(canvas, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        canvas._session, "pages", lambda path, params: asked.append(params) or []
+    )
+    canvas.assignments(101)
+    assert "submission_comments" in asked[0]["include[]"]
+
+
+def test_a_row_says_when_canvas_leaves_the_comments_out():
+    rows = [{"id": 1, "submission": {"score": 3.0}}]
+    silent = Canvas(
+        Session(httpx2.MockTransport(lambda request: httpx2.Response(200, json=rows)))
+    )
+    assert silent.assignments(9)[0].comments is None
+
+
 def test_a_course_without_assignments_is_an_empty_list(canvas):
     assert canvas.assignments(104) == []
 

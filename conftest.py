@@ -150,7 +150,22 @@ def assignment(id, name, due, points, **submission):
         "points_possible": points,
         "submission_types": ["online_upload"],
         "html_url": f"https://canvas.test/courses/101/assignments/{id}",
-        "submission": {"late": False, "missing": False, **submission},
+        "submission": {
+            "user_id": 1,
+            "late": False,
+            "missing": False,
+            "submission_comments": [],
+            **submission,
+        },
+    }
+
+
+def comment(author_id, author, when, text):
+    return {
+        "author_id": author_id,
+        "author_name": author,
+        "created_at": when,
+        "comment": text,
     }
 
 
@@ -162,6 +177,11 @@ ESSAY = assignment(
     workflow_state="graded",
     score=17.5,
     grade="17.5",
+    posted_at="2026-12-05T15:00:00Z",
+    submission_comments=[
+        comment(2, "Pat Professor", "2026-12-05T15:00:00Z", "Strong start."),
+        comment(1, "Sam Student", "2026-12-06T15:00:00Z", "Thank you."),
+    ],
 ) | {
     "description": (
         "<p>Submit a two page draft. Use "
@@ -182,15 +202,8 @@ ASSIGNMENTS = [
     ESSAY,
 ]
 
-ESSAY_SUBMISSION = {
+ESSAY_SUBMISSION = ESSAY["submission"] | {
     "rubric_assessment": {"_1": {"points": 8.0, "comments": "Tighten the aims."}},
-    "submission_comments": [
-        {
-            "author_name": "Pat Professor",
-            "created_at": "2026-12-05T15:00:00Z",
-            "comment": "Strong start.",
-        }
-    ],
 }
 
 ANNOUNCEMENTS = [
