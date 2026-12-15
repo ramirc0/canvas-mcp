@@ -128,6 +128,9 @@ class Session:
     def page(self, url: str, params: dict | None = None) -> tuple[Any, str | None]:
         """Return one response body and the URL of the next page, if any."""
         response = self._response(url, params)
+        if response.is_redirect:
+            path = httpx2.URL(url).path
+            raise CanvasError(f"Canvas redirects {path} instead of answering with JSON")
         body = json.loads(response.text.removeprefix("while(1);"))
         return body, response.links.get("next", {}).get("url")
 

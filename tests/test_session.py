@@ -180,6 +180,19 @@ def test_not_found_and_server_errors_name_the_path_only():
         canvas.read("/api/v1/broken")
 
 
+def test_a_json_read_that_redirects_is_named_without_its_target():
+    def handler(request):
+        return httpx2.Response(
+            302, headers={"Location": "https://viewer.test/sessions/CANARY-id/view"}
+        )
+
+    with pytest.raises(CanvasError) as raised:
+        session(handler).read("/api/v1/canvadoc_session", {"blob": "CANARY-blob"})
+    assert str(raised.value) == (
+        "Canvas redirects /api/v1/canvadoc_session instead of answering with JSON"
+    )
+
+
 def test_secret_urls_go_out_bare_and_stay_out_of_errors(tmp_path):
     seen = []
 
